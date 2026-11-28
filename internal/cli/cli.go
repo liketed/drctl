@@ -77,7 +77,7 @@ func (e usageError) Error() string { return e.msg }
 
 func usagef(format string, args ...any) error { return usageError{fmt.Sprintf(format, args...)} }
 
-const mainUsage = `drctl manages a UniFi Dream Router 7's static DNS records, DHCP reservations, clients, Wi-Fi, internet connections, static routes, dynamic DNS, port forwards, backups and network settings.
+const mainUsage = `drctl manages a UniFi Dream Router 7's static DNS records, DHCP reservations, clients, Wi-Fi, internet connections, static routes, dynamic DNS, an L2TP VPN server, port forwards, backups and network settings.
 
 Usage:
   drctl dns  list   [--type T] [--name N] [--static] [--format table|csv|json]
@@ -137,6 +137,19 @@ Usage:
   drctl ddns add      SERVICE HOST-NAME [--login L] [--secret-file FILE | --secret-stdin] [--interface wan] [--server S]
   drctl ddns secret   HOST-NAME [--secret-file FILE | --secret-stdin] [--interface wan]
   drctl ddns delete   HOST-NAME [--interface wan]
+
+  drctl vpn l2tp create   --subnet ADDR/PREFIX [--name NAME] [--interface wan] [--dns IP[,IP]] [--key-file FILE | --key-stdin] [--disabled] [--legacy-ciphers] [--require-mschapv2]
+  drctl vpn l2tp show     [--show-key]
+  drctl vpn l2tp enable | disable
+  drctl vpn l2tp key      [--key-file FILE | --key-stdin]          a new pre-shared key (random by default)
+  drctl vpn l2tp interface wan|wan2
+  drctl vpn l2tp delete
+  drctl vpn user list     [--format table|csv|json]
+  drctl vpn user add      NAME [--password-file FILE | --password-stdin | --generate]
+  drctl vpn user password NAME [--password-file FILE | --password-stdin | --generate]
+  drctl vpn user delete   NAME
+  drctl vpn profile       USER --server HOST --out FILE [--name NAME] [--split-tunnel]   a macOS/iOS profile
+  drctl vpn radius        show|on|off [--secret-file FILE | --secret-stdin]
 
   drctl wifi list     [--format table|csv|json]
   drctl wifi create   NAME --network NET [--password-file FILE | --password-stdin] [--bands 2g,5g,6g] [--hidden] [--disabled]
@@ -215,6 +228,10 @@ func run(ctx context.Context, args []string, env *Env) error {
 		"port":  {"list": portList},
 		"route": {"list": routeList, "add": routeAdd, "delete": routeDelete, "enable": routeEnable, "disable": routeDisable},
 		"ddns":  {"list": ddnsList, "add": ddnsAdd, "secret": ddnsSecret, "delete": ddnsDelete},
+		"vpn":   {"radius": vpnRADIUS, "profile": vpnProfile},
+		"vpn l2tp": {"show": l2tpShow, "create": l2tpCreate, "enable": l2tpEnable, "disable": l2tpDisable,
+			"key": l2tpKey, "interface": l2tpInterface, "delete": l2tpDelete},
+		"vpn user": {"list": vpnUserList, "add": vpnUserAdd, "password": vpnUserPassword, "delete": vpnUserDelete},
 		"wifi": {"list": wifiList, "create": wifiCreate, "delete": wifiDelete, "enable": wifiEnable,
 			"disable": wifiDisable, "password": wifiPassword},
 		"leases": {"list": leasesList, "reserve": leasesReserve},
@@ -225,6 +242,9 @@ func run(ctx context.Context, args []string, env *Env) error {
 			"schedule": backupSchedule, "restore": backupRestore},
 		"portforward": {"list": portforwardList, "add": portforwardAdd, "delete": portforwardDelete,
 			"enable": portforwardEnable, "disable": portforwardDisable},
+	}
+	if args[0] == "vpn" && len(args) > 1 && (args[1] == "l2tp" || args[1] == "user") {
+		args = append([]string{"vpn " + args[1]}, args[2:]...) // "drctl vpn l2tp create" is group "vpn l2tp"
 	}
 	group, ok := commands[args[0]]
 	if !ok {
