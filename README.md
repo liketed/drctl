@@ -30,8 +30,9 @@ from CSV files:
 - **Static routes**: e.g. to a network behind another router on your LAN.
 - **Dynamic DNS**: keep a name such as `home.duckdns.org` pointed at your internet address.
 - **VPN servers**: WireGuard (with the WireGuard app on every platform, including
-  Android), and L2TP over IPsec for the built-in VPN clients of macOS, iOS and Windows, with
-  users, ready-to-import WireGuard configurations and profiles for Macs, iPhones and iPads.
+  Android), OpenVPN (over TCP for networks that block other VPNs), and L2TP over IPsec for
+  the built-in VPN clients of macOS, iOS and Windows, with users, ready-to-import
+  configurations and profiles for Macs, iPhones and iPads.
 
 Changes go through the UniFi Network application's own API, so they are exactly the
 same as changes made in the web UI (**Settings → Routing → DNS**, and a client's fixed
@@ -194,6 +195,11 @@ drctl vpn wireguard user list    [--server NAME] [--format table|csv|json]
 drctl vpn wireguard user add     NAME --endpoint HOST [--server NAME] [--ip ADDR] [--out FILE] [--split-tunnel] [--no-preshared-key]
 drctl vpn wireguard user rekey   NAME --endpoint HOST [--server NAME] [--out FILE] [--split-tunnel] [--no-preshared-key]
 drctl vpn wireguard user delete  NAME [--server NAME]
+
+drctl vpn openvpn create  --subnet ADDR/PREFIX [--name NAME] [--port N] [--protocol udp|tcp] [--interface wan] [--dns IP[,IP]] [--disabled]
+drctl vpn openvpn show | enable | disable | delete
+drctl vpn openvpn set     [--port N] [--protocol udp|tcp] [--interface wan2] [--dns IP[,IP] | --dns router]
+drctl vpn openvpn config  --endpoint HOST [--out FILE] [--split-tunnel]
 
 drctl wifi list     [--format table|csv|json]
 drctl wifi create   NAME --network NET [--password-file FILE | --password-stdin] [--bands 2g,5g,6g] [--hidden] [--disabled]
@@ -786,7 +792,8 @@ drctl vpn wireguard delete                    # the server and all its users
 ```
 
 - **A lost or stolen device:** `drctl vpn wireguard user delete NAME`. Nothing else
-  changes: every device has its own keys.
+  changes: every device has its own keys. It takes effect at once, even if the device is
+  connected: the router drops everything from a key it no longer has.
 - After `set --port`, every device's configuration needs the new port: `user rekey` makes
   new files.
 - All commands accept `--dry-run`.
@@ -801,6 +808,90 @@ drctl vpn wireguard delete                    # the server and all its users
   for another server; make a new one with `user rekey`.
 - **It worked, then stopped after a key change:** the device still has the old file; import
   the new one.
+
+## VPN server (OpenVPN)
+
+**OpenVPN** is for networks that block other VPNs: over **TCP** it looks much like ordinary
+web traffic, so it gets through hotel, office and school networks that stop WireGuard and
+L2TP (both UDP). It needs the **OpenVPN Connect** app (macOS, iOS, Android, Windows) or
+another OpenVPN client. Otherwise prefer [WireGuard](#vpn-server-wireguard): it is faster
+and simpler.
+
+Users are the same **VPN users** as the L2TP server's (`drctl vpn user`), signing in with
+their name and password through the router's RADIUS server. The router makes the server's
+certificates; one `.ovpn` file serves every user.
+
+### Before you start
+
+The same as for [L2TP](#vpn-server-l2tp-over-ipsec): a **public IPv4 address**, a **dynamic
+DNS name** such as `home.duckdns.org`, the **internet connection that is up**, and a private
+network for VPN clients that no network uses, e.g. `192.168.5.1/24`.
+
+### 1. Create the server
+
+```bash
+drctl vpn openvpn create --subnet 192.168.5.1/24 --protocol tcp --port 1194
+# turned on the router's RADIUS server (VPN users need it; it is not reachable from the internet)
+# created OpenVPN server "OpenVPN" on wan, tcp port 1194, for clients in 192.168.5.1/24
+# the router now accepts OpenVPN (tcp 1194) from the internet on wan
+```
+
+- `--protocol udp` (the default) is faster; `tcp` gets through more networks. The port
+  defaults to the router's suggestion (1194). **TCP 22, 80, 443 and 8443 are the router's
+  own** (its web UI listens on 443 on every interface), so drctl refuses them.
+- `--interface wan2` uses Internet 2, `--dns` gives clients other DNS servers than the router,
+  `--disabled` creates it switched off. The router allows one OpenVPN server.
+
+### 2. Users and the clients' file
+
+```bash
+drctl vpn user add anne --generate            # or use an existing VPN user
+drctl vpn openvpn config --endpoint home.duckdns.org --out home.ovpn
+# wrote home.ovpn: import it into the OpenVPN app; users sign in with their VPN user name and password
+```
+
+- The file points at your dynamic DNS name instead of the router's current address, and
+  sends **all traffic** through the VPN. The router's own file only routes the LAN, so
+  iPhones and Macs keep asking their own DNS servers and **names on the LAN don't resolve**;
+  `--split-tunnel` writes it that way anyway.
+- Right after `create`, the router takes a few seconds to make the certificates; drctl
+  waits for them.
+- The file holds the server's certificates (not passwords): share it only with your users.
+
+### 3. Set up devices and test
+
+1. Install **OpenVPN Connect** (App Store, Google Play, <https://openvpn.net/client/>).
+2. Import `home.ovpn` (AirDrop it to an iPhone and open it with OpenVPN; on other systems
+   **Import Profile → File**), then enter the VPN user's name and password. The app asks for
+   them when the profile is added.
+3. **Test from outside your home**, e.g. a phone on mobile data with Wi-Fi off. Connected,
+   names on your LAN (e.g. `nas.home.internal`) and addresses (e.g. `192.168.1.1`) open.
+
+### Managing
+
+```bash
+drctl vpn openvpn show                        # name, connection, port, subnet
+drctl vpn openvpn set --protocol udp          # or --port, --interface wan2, --dns
+drctl vpn openvpn disable                     # closes the port; enable opens it again
+drctl vpn user password anne --generate       # a new password (also for L2TP)
+drctl vpn openvpn delete                      # the users are kept
+```
+
+- After a new port or protocol, every device needs a new file (`drctl vpn openvpn config`).
+- **Someone should lose access:** delete their VPN user (`drctl vpn user delete`). The file
+  alone doesn't let anyone in. The password is only checked when a device connects, so a
+  device that is connected **stays connected** until it disconnects: to cut it off now,
+  `drctl vpn openvpn disable` then `enable` (everyone else reconnects by themselves).
+
+### Troubleshooting
+
+- **"Auth failed":** the user name or password is wrong (`drctl vpn user list`); the router
+  logs `Login incorrect` for each attempt.
+- **Connected, addresses work but names don't:** the file is a split tunnel; make it again
+  without `--split-tunnel` and import it again (delete the old profile first).
+- **No connection at all:** see the [WireGuard troubleshooting](#troubleshooting): a
+  connection without an address, a dynamic DNS name that doesn't point at you, or no public
+  address. Test from outside your home.
 
 ## VPN server (L2TP over IPsec)
 
@@ -962,7 +1053,9 @@ drctl vpn radius off                # once no VPN server uses it
 
 - **When someone should lose access**, delete their user. Because the pre-shared key is
   shared, also change it (`drctl vpn l2tp key`) if they knew it, then give everyone the new
-  one: make new profiles, or edit the shared secret on each device.
+  one: make new profiles, or edit the shared secret on each device. The password is only
+  checked when a device connects, so a connected device stays connected until it
+  disconnects: `drctl vpn l2tp disable` then `enable` cuts it off now.
 - `drctl vpn radius show|on|off` manages the RADIUS server directly; drctl refuses to turn it
   off while the L2TP server uses it. `on` keeps its shared secret, or takes a new one with
   `--secret-file` or `--secret-stdin`.
