@@ -197,3 +197,97 @@ func ddnsDelete(ctx context.Context, c *command) error {
 	c.out("%s dynamic DNS %s (%s) on %s", c.verb("deleted", "delete"), d.HostName, d.Service, d.Interface)
 	return nil
 }
+
+func ddnsSet(ctx context.Context, c *command) error {
+	fs := c.flags("HOST-NAME [--new-host-name NAME] [--new-interface wan2] [--login L] [--server S] [--secret-file FILE | --secret-stdin] [--interface wan]")
+	secretFile := fs.String("secret-file", "", "also change the password or token, read from this file")
+	secretStdin := fs.Bool("secret-stdin", false, "also change the password or token, read from the first line of standard input")
+	newHost := fs.String("new-host-name", "", "change the host name, e.g. to the full DuckDNS name")
+	newIface := fs.String("new-interface", "", "move the entry to another internet connection: wan, wan2, …")
+	login := fs.String("login", "", "change the login (for cloudflare the zone name; DuckDNS has none)")
+	server := fs.String("server", "", `change the update server (the "custom" service)`)
+	iface := fs.String("interface", "", "the entry's internet connection, when the host name is on several")
+	args, err := c.parse(1, 1)
+	if err != nil {
+		return err
+	}
+	if *newHost == "" && *newIface == "" && *login == "" && *server == "" && *secretFile == "" && !*secretStdin {
+		return usagef("say what to change: --new-host-name, --new-interface, --login, --server or the secret")
+	}
+	api, err := c.connect()
+	if err != nil {
+		return err
+	}
+	list, err := api.ListDynamicDNS(ctx)
+	if err != nil {
+		return err
+	}
+	old, err := findDDNS(list, args[0], *iface)
+	if err != nil {
+		return err
+	}
+	if *login != "" && unifi.SecretInLogin(old.Service) {
+		return usagef("%s takes no --login: its %s is the login (drctl ddns secret changes it)", old.Service, secretWord(old.Service))
+	}
+	d := old
+	if *newHost != "" {
+		d.HostName = *newHost
+	}
+	if *newIface != "" {
+		d.Interface = *newIface
+	}
+	if *login != "" {
+		d.Login = *login
+	}
+	if *server != "" {
+		d.Server = *server
+	}
+	newSecret := *secretFile != "" || *secretStdin
+	if newSecret {
+		secret, err := c.readNewSecretFlag(d.Service+" "+secretWord(d.Service), "secret", *secretFile, *secretStdin)
+		if err != nil {
+			return err
+		}
+		d.SetSecret(secret)
+	}
+	if err := check.DynamicDNS(&d, list); err != nil {
+		return err
+	}
+	var changes []string
+	for _, ch := range []struct{ what, from, to string }{
+		{"host name", old.HostName, d.HostName}, {"interface", old.Interface, d.Interface},
+		{"login", old.Login, d.Login}, {"server", old.Server, d.Server},
+	} {
+		if ch.from != ch.to {
+			if ch.what == "login" && unifi.SecretInLogin(d.Service) {
+				continue
+			}
+			changes = append(changes, fmt.Sprintf("%s %s → %s", ch.what, orNone(ch.from), orNone(ch.to)))
+		}
+	}
+	if newSecret {
+		changes = append(changes, "a new "+secretWord(d.Service))
+	}
+	if len(changes) == 0 {
+		c.out("dynamic DNS %s is already like that", old.HostName)
+		return nil
+	}
+	if !c.dryRun {
+		fields := map[string]any{"host_name": d.HostName, "interface": d.Interface, "login": d.Login, "server": d.Server}
+		if newSecret {
+			fields["x_password"] = d.Password
+		}
+		if _, err := api.UpdateDynamicDNS(ctx, d.ID, fields); err != nil {
+			return err
+		}
+	}
+	c.out("%s dynamic DNS %s: %s", c.verb("changed", "change"), old.HostName, strings.Join(changes, ", "))
+	return nil
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "(none)"
+	}
+	return s
+}

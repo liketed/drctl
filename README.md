@@ -99,8 +99,18 @@ The rest can be set per command or in the environment:
 | `--site SITE` | – | `default` | UniFi Network site |
 | `--dry-run` | – | off | Show what would change without changing anything |
 | `--login-retry DUR` | – | `2m` | Keep retrying this long when the router's login limit is reached; `0` fails at once |
+| `--no-session` | `DRCTL_SESSION=off` | off | Don't reuse or keep the login session |
 
-Options can go anywhere on the command line. Every command logs in once.
+Options can go anywhere on the command line.
+
+**drctl keeps its login session between runs**, so it seldom logs in: the session is saved
+after each command and reused until the router ends it, after which drctl logs in again
+(with the password from the environment or a prompt). With a saved session, no password is
+needed at all. Sessions are kept per router, site and user in your cache folder
+(`~/Library/Caches/drctl` on macOS, `~/.cache/drctl` on Linux), in files only you can read:
+a session file is as good as your password until it ends, so treat it like one.
+`drctl logout` ends the session on the router and deletes the file; `--no-session` (or
+`DRCTL_SESSION=off`, e.g. on a shared machine) keeps none.
 
 Exit status: `0` success, `1` error (bad input, conflict, not found, login failure),
 `2` usage error.
@@ -157,6 +167,7 @@ drctl route disable NETWORK|NAME
 
 drctl ddns list     [--format table|csv|json]
 drctl ddns add      SERVICE HOST-NAME [--login L] [--secret-file FILE | --secret-stdin] [--interface wan] [--server S]
+drctl ddns set      HOST-NAME [--new-host-name NAME] [--new-interface wan2] [--login L] [--server S] [--secret-file FILE | --secret-stdin] [--interface wan]
 drctl ddns secret   HOST-NAME [--secret-file FILE | --secret-stdin] [--interface wan]
 drctl ddns delete   HOST-NAME [--interface wan]
 
@@ -650,6 +661,8 @@ drctl ddns list
 # wan        duckdns     home.duckdns.org  (token)
 # wan2       noip        home.ddns.net     me@example.com
 
+drctl ddns set home.duckdns.org --new-interface wan2           # follow Internet 2 instead
+# changed dynamic DNS home.duckdns.org: interface wan → wan2
 drctl ddns secret home.duckdns.org --secret-stdin < new-token   # a new token or password
 drctl ddns delete home.ddns.net
 ```
@@ -658,16 +671,20 @@ drctl ddns delete home.ddns.net
   `--secret-stdin`; it is never an argument, and `list` never shows it.
 - **DuckDNS** has no username: the router sends the *login* field as the token (and
   ignores the password), so a DuckDNS entry made in the web UI with the token as the
-  password never updates. drctl puts the token in the right place, and `list` warns about entries made the
-  other way. `drctl ddns secret` fixes one that has the full name; otherwise delete it and
-  add it again.
+  password never updates. drctl puts the token in the right place, and `list` warns about
+  entries made the other way. Fix one in place with `drctl ddns set NAME --secret-stdin`
+  (add `--new-host-name home.duckdns.org` if it has only `home`).
 - Use the full DuckDNS name (`home.duckdns.org`, not `home`): with only `home` the router
   can't look up the current address, so it sends an update every few minutes.
 - For **Cloudflare**, `--login` is the zone name and the secret an API token. The `custom`
   service needs `--server`, e.g. `www.example.com/update?host=%h&ip=%i` (`%h` host name,
   `%u` login, `%p` password, `%i` address).
 - `--interface` picks the internet connection (`wan`, `wan2`, …); a host name on several
-  connections needs it for `secret` and `delete`. All commands accept `--dry-run`.
+  connections needs it for `set`, `secret` and `delete`. `ddns set` changes an entry in
+  place (`--new-interface`, `--new-host-name`, `--login`, `--server`, and the secret with
+  `--secret-file` / `--secret-stdin`), so there is never a moment without one: an entry
+  follows one connection, so after making another one primary, move the entry to it.
+  All commands accept `--dry-run`.
 
 ## VPN server (L2TP over IPsec)
 
@@ -1124,8 +1141,11 @@ faster and checks the whole file before changing anything.
 
 ## Login rate limiting
 
-By default the router allows **5 successful logins per minute**. Each drctl command
-logs in once, so the sixth command within a minute is refused with HTTP 429. drctl
+By default the router allows **5 successful logins per minute**. drctl reuses its login
+session between runs (see [Logging in](#logging-in)), so it rarely logs in and scripts that
+run it many times don't reach the limit. Without a saved session (the first run, after
+`drctl logout`, with `--no-session`, or once the router has ended the session), each
+command logs in once, and the sixth login within a minute is refused with HTTP 429. drctl
 then waits and retries (after 5 s, 10 s, then every 20 s) for up to `--login-retry`
 (default 2 minutes), printing:
 
@@ -1138,8 +1158,9 @@ With `--login-retry 0`, or if the limit is still reached after the retry time, d
 exits with status `1`, nothing is changed, and the error names the setting below. To
 avoid the limit:
 
+- Keep sessions on (the default) for scripts and loops.
 - Use `import` for bulk changes: one login for the whole file, however many lines.
-- In shell loops or scripts that call drctl repeatedly, pause between calls.
+- With `--no-session`, pause between calls in shell loops or scripts.
 - Check the password with a single command before starting a long run.
 
 ### Where the limit is set
