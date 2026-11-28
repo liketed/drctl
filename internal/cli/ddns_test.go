@@ -84,8 +84,16 @@ func TestDDNSFixWebUIEntry(t *testing.T) {
 	if !strings.Contains(res.stderr, "home: for DuckDNS the login must be the account token") {
 		t.Fatalf("no warning: %q", res.stderr)
 	}
-	// The bare name is a problem too, but the token is the one that breaks updates.
+	// The bare name is a problem too, so secret alone can't fix it; set fixes both.
 	drctlIn(t, r, duckToken+"\n", "ddns", "secret", "home", "--secret-stdin").fails(t, 1, "write the full name home.duckdns.org")
+	drctlIn(t, r, duckToken+"\n", "ddns", "set", "home", "--new-host-name", "home.duckdns.org", "--secret-stdin").ok(t).
+		says(t, "host name home → home.duckdns.org", "a new token")
+	if d := r.DynamicDNS()[0]; d["host_name"] != "home.duckdns.org" || d["login"] != duckToken || d["x_password"] != "unused" {
+		t.Fatalf("stored: %v", d)
+	}
+	if res := drctl(t, r, "ddns", "list").ok(t); res.stderr != "" {
+		t.Fatalf("still warned: %q", res.stderr)
+	}
 }
 
 func TestDDNSAmbiguous(t *testing.T) {
@@ -95,4 +103,33 @@ func TestDDNSAmbiguous(t *testing.T) {
 	drctlIn(t, r, duckToken+"\n", "ddns", "add", "duckdns", "home.duckdns.org", "--interface", "wan2", "--secret-stdin").ok(t)
 	drctl(t, r, "ddns", "delete", "home.duckdns.org").fails(t, 2, "has entries on wan (duckdns), wan2 (duckdns); choose one with --interface")
 	drctl(t, r, "ddns", "delete", "home.duckdns.org", "--interface", "wan2").ok(t).says(t, "on wan2")
+}
+
+func TestDDNSSet(t *testing.T) {
+	r := fakerouter.New()
+	defer r.Close()
+	drctlIn(t, r, duckToken+"\n", "ddns", "add", "duckdns", "home.duckdns.org", "--secret-stdin").ok(t)
+	drctl(t, r, "ddns", "set", "home.duckdns.org", "--new-interface", "wan2", "--dry-run").ok(t).says(t, "would change dynamic DNS home.duckdns.org: interface wan → wan2")
+	if r.DynamicDNS()[0]["interface"] != "wan" {
+		t.Fatal("--dry-run changed it")
+	}
+	// Moved to another connection in place: same entry, token kept.
+	id := r.DynamicDNS()[0]["_id"]
+	drctl(t, r, "ddns", "set", "home.duckdns.org", "--new-interface", "WAN2").ok(t).says(t, "changed dynamic DNS home.duckdns.org: interface wan → wan2")
+	if d := r.DynamicDNS()[0]; d["_id"] != id || d["interface"] != "wan2" || d["login"] != duckToken || len(r.DynamicDNS()) != 1 {
+		t.Fatalf("stored: %v", r.DynamicDNS())
+	}
+	drctl(t, r, "ddns", "set", "home.duckdns.org", "--new-host-name", "cabin.duckdns.org").ok(t).says(t, "host name home.duckdns.org → cabin.duckdns.org")
+	drctl(t, r, "ddns", "set", "cabin.duckdns.org", "--new-interface", "wan2").ok(t).says(t, "already like that")
+
+	drctl(t, r, "ddns", "set", "cabin.duckdns.org").fails(t, 2, "say what to change")
+	drctl(t, r, "ddns", "set", "cabin.duckdns.org", "--login", "nouser").fails(t, 2, "duckdns takes no --login")
+	drctl(t, r, "ddns", "set", "cabin.duckdns.org", "--new-host-name", "cabin").fails(t, 1, "write the full name cabin.duckdns.org")
+	drctl(t, r, "ddns", "set", "cabin.duckdns.org", "--new-interface", "eth4").fails(t, 1, "must be an internet connection")
+	drctl(t, r, "ddns", "set", "nope.duckdns.org", "--new-interface", "wan").fails(t, 1, `no dynamic DNS entry "nope.duckdns.org"`)
+
+	// Cloudflare: the zone (login) can change.
+	drctlIn(t, r, "cf-token\n", "ddns", "add", "cloudflare", "home.example.com", "--login", "example.com", "--secret-stdin").ok(t)
+	drctl(t, r, "ddns", "set", "home.example.com", "--login", "example.org", "--new-host-name", "home.example.org").ok(t).
+		says(t, "host name home.example.com → home.example.org", "login example.com → example.org")
 }

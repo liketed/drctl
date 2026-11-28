@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -30,6 +31,8 @@ type Env struct {
 	ReadPassword func(prompt string) (string, error)
 	// Insecure skips TLS verification (the router's certificate is self-signed).
 	Insecure bool
+	// SessionDir keeps login sessions between runs; "" keeps none.
+	SessionDir string
 	// newClient is replaced in tests to shorten login retry waits.
 	newClient func(unifi.Config) (*unifi.Client, error)
 	// lines reads stdin line by line, shared so a password and a
@@ -52,6 +55,9 @@ func (e *Env) readLine() (string, error) {
 // SystemEnv is the environment of a real drctl process.
 func SystemEnv() Env {
 	env := Env{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Getenv: os.Getenv, Insecure: true}
+	if dir, err := os.UserCacheDir(); err == nil {
+		env.SessionDir = filepath.Join(dir, "drctl")
+	}
 	if term.IsTerminal(int(os.Stdin.Fd())) {
 		env.ReadPassword = func(prompt string) (string, error) {
 			fmt.Fprint(os.Stderr, prompt)
@@ -135,6 +141,7 @@ Usage:
 
   drctl ddns list     [--format table|csv|json]
   drctl ddns add      SERVICE HOST-NAME [--login L] [--secret-file FILE | --secret-stdin] [--interface wan] [--server S]
+  drctl ddns set      HOST-NAME [--new-host-name NAME] [--new-interface wan2] [--login L] [--server S] [--secret-file FILE | --secret-stdin] [--interface wan]
   drctl ddns secret   HOST-NAME [--secret-file FILE | --secret-stdin] [--interface wan]
   drctl ddns delete   HOST-NAME [--interface wan]
 
@@ -171,6 +178,7 @@ Usage:
   drctl status  [--format text|json]   the router's versions, internet connection, load, clients and firmware
 
   drctl version       show the version, source commit and commit date
+  drctl logout        end the saved login session
 
 Options for every command:
   --host HOST          router address (default $DREAMROUTER_HOST, then 192.168.1.1)
@@ -178,8 +186,11 @@ Options for every command:
   --site SITE          UniFi Network site (default "default")
   --dry-run            show what would change without changing anything
   --login-retry DUR    keep retrying for DUR when the router's login limit is reached (default 2m, 0 to fail at once)
+  --no-session         don't reuse or keep the login session (also DRCTL_SESSION=off)
 
 The password is read from $DREAMROUTER_PASSWORD or $UNIFI_PASS, otherwise prompted for.
+The login session is kept between runs (readable only by you) and reused until the router
+ends it, so drctl seldom logs in; "drctl logout" ends it.
 
 Run "drctl COMMAND SUBCOMMAND --help" for details, e.g. "drctl dhcp add --help".
 `
@@ -215,8 +226,9 @@ func run(ctx context.Context, args []string, env *Env) error {
 		fmt.Fprintln(env.Stdout, versionString())
 		return nil
 	}
-	if args[0] == "status" {
-		return statusCmd(ctx, &command{env: env, name: "status", args: args[1:]})
+	if args[0] == "status" || args[0] == "logout" {
+		fn := map[string]func(context.Context, *command) error{"status": statusCmd, "logout": logout}[args[0]]
+		return runCommand(ctx, fn, &command{env: env, name: args[0], args: args[1:]})
 	}
 	commands := map[string]map[string]func(context.Context, *command) error{
 		"dns":  {"list": dnsList, "add": dnsAdd, "delete": dnsDelete, "import": dnsImport},
@@ -227,7 +239,7 @@ func run(ctx context.Context, args []string, env *Env) error {
 		"wan":   {"list": wanList, "show": wanShow, "set": wanSet, "port": wanPort, "primary": wanPrimary},
 		"port":  {"list": portList},
 		"route": {"list": routeList, "add": routeAdd, "delete": routeDelete, "enable": routeEnable, "disable": routeDisable},
-		"ddns":  {"list": ddnsList, "add": ddnsAdd, "secret": ddnsSecret, "delete": ddnsDelete},
+		"ddns":  {"list": ddnsList, "add": ddnsAdd, "set": ddnsSet, "secret": ddnsSecret, "delete": ddnsDelete},
 		"vpn":   {"radius": vpnRADIUS, "profile": vpnProfile},
 		"vpn l2tp": {"show": l2tpShow, "create": l2tpCreate, "enable": l2tpEnable, "disable": l2tpDisable,
 			"key": l2tpKey, "interface": l2tpInterface, "delete": l2tpDelete},
@@ -260,7 +272,14 @@ func run(ctx context.Context, args []string, env *Env) error {
 	if !ok {
 		return usagef("unknown subcommand %q for %s", args[1], args[0])
 	}
-	return fn(ctx, &command{env: env, name: args[0] + " " + args[1], args: args[2:]})
+	return runCommand(ctx, fn, &command{env: env, name: args[0] + " " + args[1], args: args[2:]})
+}
+
+// runCommand runs a command and keeps its login session for the next run.
+func runCommand(ctx context.Context, fn func(context.Context, *command) error, c *command) error {
+	err := fn(ctx, c)
+	c.saveSession()
+	return c.sessionEnded(err)
 }
 
 // command is one invocation: its flags, positional arguments and connection.
@@ -275,6 +294,9 @@ type command struct {
 	site       string
 	dryRun     bool
 	loginRetry time.Duration
+	noSession  bool
+
+	sessionPath string // where this command's session is kept, "" for none
 
 	api *unifi.Client
 }
@@ -293,6 +315,7 @@ func (c *command) flags(usage string) *flag.FlagSet {
 	c.fs.StringVar(&c.site, "site", "default", "UniFi Network site")
 	c.fs.BoolVar(&c.dryRun, "dry-run", false, "show what would change without changing anything")
 	c.fs.DurationVar(&c.loginRetry, "login-retry", 2*time.Minute, "keep retrying this long when the router's login limit is reached")
+	c.fs.BoolVar(&c.noSession, "no-session", false, "don't reuse or keep the login session (also DRCTL_SESSION=off)")
 	return c.fs
 }
 
@@ -320,16 +343,24 @@ func (c *command) parse(minArgs, maxArgs int) ([]string, error) {
 	return positional, nil
 }
 
+// target is the router and user to log in to.
+func (c *command) target() (host, user string) {
+	env := c.env
+	return firstNonEmpty(c.host, env.Getenv("DREAMROUTER_HOST"), "192.168.1.1"),
+		firstNonEmpty(c.user, env.Getenv("DREAMROUTER_USERNAME"), env.Getenv("UNIFI_USER"), "admin")
+}
+
 // connect creates the API client (it logs in on first use).
 func (c *command) connect() (*unifi.Client, error) {
 	if c.api != nil {
 		return c.api, nil
 	}
 	env := c.env
-	host := firstNonEmpty(c.host, env.Getenv("DREAMROUTER_HOST"), "192.168.1.1")
-	user := firstNonEmpty(c.user, env.Getenv("DREAMROUTER_USERNAME"), env.Getenv("UNIFI_USER"), "admin")
+	host, user := c.target()
 	password := firstNonEmpty(env.Getenv("DREAMROUTER_PASSWORD"), env.Getenv("UNIFI_PASS"))
-	if password == "" {
+	c.sessionPath = c.sessionFile(host, user)
+	session := loadSession(c.sessionPath)
+	if password == "" && session == nil {
 		if env.ReadPassword == nil {
 			return nil, errors.New("no password: set DREAMROUTER_PASSWORD or UNIFI_PASS")
 		}
@@ -340,7 +371,7 @@ func (c *command) connect() (*unifi.Client, error) {
 		password = p
 	}
 	api, err := env.newClient(unifi.Config{
-		Host: host, Site: c.site, Username: user, Password: password,
+		Host: host, Site: c.site, Username: user, Password: password, Session: session,
 		InsecureSkipVerify: env.Insecure,
 		LoginRetryTimeout:  c.loginRetry,
 		Logf: func(_ context.Context, msg string) {
