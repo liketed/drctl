@@ -83,7 +83,7 @@ func (e usageError) Error() string { return e.msg }
 
 func usagef(format string, args ...any) error { return usageError{fmt.Sprintf(format, args...)} }
 
-const mainUsage = `drctl manages a UniFi Dream Router 7's static DNS records, DHCP reservations, clients, Wi-Fi, internet connections, static routes, dynamic DNS, an L2TP VPN server, port forwards, backups and network settings.
+const mainUsage = `drctl manages a UniFi Dream Router 7's static DNS records, DHCP reservations, clients, Wi-Fi, internet connections, static routes, dynamic DNS, VPN servers (WireGuard and L2TP), port forwards, backups and network settings.
 
 Usage:
   drctl dns  list   [--type T] [--name N] [--static] [--format table|csv|json]
@@ -157,6 +157,16 @@ Usage:
   drctl vpn user delete   NAME
   drctl vpn profile       USER --server HOST --out FILE [--name NAME] [--split-tunnel]   a macOS/iOS profile
   drctl vpn radius        show|on|off [--secret-file FILE | --secret-stdin]
+
+  drctl vpn wireguard create  --subnet ADDR/PREFIX [--name NAME] [--port N] [--interface wan] [--dns IP[,IP]] [--disabled]
+  drctl vpn wireguard list    [--format table|csv|json]
+  drctl vpn wireguard show    [--server NAME]
+  drctl vpn wireguard enable | disable | delete  [--server NAME]
+  drctl vpn wireguard set     [--server NAME] [--port N] [--interface wan2] [--dns IP[,IP] | --dns router]
+  drctl vpn wireguard user list    [--server NAME] [--format table|csv|json]
+  drctl vpn wireguard user add     NAME --endpoint HOST [--server NAME] [--ip ADDR] [--out FILE] [--split-tunnel] [--no-preshared-key]
+  drctl vpn wireguard user rekey   NAME --endpoint HOST [--server NAME] [--out FILE] [--split-tunnel] [--no-preshared-key]
+  drctl vpn wireguard user delete  NAME [--server NAME]
 
   drctl wifi list     [--format table|csv|json]
   drctl wifi create   NAME --network NET [--password-file FILE | --password-stdin] [--bands 2g,5g,6g] [--hidden] [--disabled]
@@ -244,6 +254,9 @@ func run(ctx context.Context, args []string, env *Env) error {
 		"vpn l2tp": {"show": l2tpShow, "create": l2tpCreate, "enable": l2tpEnable, "disable": l2tpDisable,
 			"key": l2tpKey, "interface": l2tpInterface, "delete": l2tpDelete},
 		"vpn user": {"list": vpnUserList, "add": vpnUserAdd, "password": vpnUserPassword, "delete": vpnUserDelete},
+		"vpn wireguard": {"create": wgCreate, "list": wgList, "show": wgShow, "enable": wgEnable, "disable": wgDisable,
+			"set": wgSet, "delete": wgDelete},
+		"vpn wireguard user": {"list": wgUserList, "add": wgUserAdd, "rekey": wgUserRekey, "delete": wgUserDelete},
 		"wifi": {"list": wifiList, "create": wifiCreate, "delete": wifiDelete, "enable": wifiEnable,
 			"disable": wifiDisable, "password": wifiPassword},
 		"leases": {"list": leasesList, "reserve": leasesReserve},
@@ -255,7 +268,9 @@ func run(ctx context.Context, args []string, env *Env) error {
 		"portforward": {"list": portforwardList, "add": portforwardAdd, "delete": portforwardDelete,
 			"enable": portforwardEnable, "disable": portforwardDisable},
 	}
-	if args[0] == "vpn" && len(args) > 1 && (args[1] == "l2tp" || args[1] == "user") {
+	if args[0] == "vpn" && len(args) > 2 && args[1] == "wireguard" && args[2] == "user" {
+		args = append([]string{"vpn wireguard user"}, args[3:]...)
+	} else if args[0] == "vpn" && len(args) > 1 && (args[1] == "l2tp" || args[1] == "user" || args[1] == "wireguard") {
 		args = append([]string{"vpn " + args[1]}, args[2:]...) // "drctl vpn l2tp create" is group "vpn l2tp"
 	}
 	group, ok := commands[args[0]]
