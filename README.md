@@ -28,6 +28,7 @@ from CSV files:
 - **Internet connections**: PPPoE login, VLAN, DHCP or static, DNS, and which port each
   connection uses, with automatic rollback if a connection doesn't come back.
 - **Static routes**: e.g. to a network behind another router on your LAN.
+- **Dynamic DNS**: keep a name such as `home.duckdns.org` pointed at your internet address.
 
 Changes go through the UniFi Network application's own API, so they are exactly the
 same as changes made in the web UI (**Settings → Routing → DNS**, and a client's fixed
@@ -151,6 +152,11 @@ drctl route add     NETWORK NEXT-HOP [--name NAME] [--distance N] [--disabled]
 drctl route delete  NETWORK|NAME
 drctl route enable  NETWORK|NAME
 drctl route disable NETWORK|NAME
+
+drctl ddns list     [--format table|csv|json]
+drctl ddns add      SERVICE HOST-NAME [--login L] [--secret-file FILE | --secret-stdin] [--interface wan] [--server S]
+drctl ddns secret   HOST-NAME [--secret-file FILE | --secret-stdin] [--interface wan]
+drctl ddns delete   HOST-NAME [--interface wan]
 
 drctl wifi list     [--format table|csv|json]
 drctl wifi create   NAME --network NET [--password-file FILE | --password-stdin] [--bands 2g,5g,6g] [--hidden] [--disabled]
@@ -611,6 +617,42 @@ drctl route delete cudy
 - The other router must let the traffic in: consumer routers often do NAT and block
   incoming connections on their internet port. Replies need no route back when that
   router is on your LAN.
+
+## Dynamic DNS
+
+The router can keep a host name at a dynamic DNS service pointed at an internet
+connection's address (**Settings → Internet → a WAN → Dynamic DNS**):
+
+```bash
+drctl ddns add duckdns home.duckdns.org          # asks for the DuckDNS token
+# added dynamic DNS home.duckdns.org (duckdns) on wan
+
+drctl ddns add cloudflare home.example.com --login example.com --secret-file cf-token
+drctl ddns add noip home.ddns.net --login me@example.com --interface wan2
+
+drctl ddns list
+# INTERFACE  SERVICE     HOST NAME          LOGIN        SERVER
+# wan        duckdns     home.duckdns.org   (token)
+# wan2       noip        home.ddns.net      me@example.com
+
+drctl ddns secret home.duckdns.org --secret-stdin < new-token   # a new token or password
+drctl ddns delete home.ddns.net
+```
+
+- The password or token is asked for (twice), or read with `--secret-file` or
+  `--secret-stdin`; it is never an argument, and `list` never shows it.
+- **DuckDNS** has no username: the router sends the *login* field as the token (and
+  ignores the password), so a DuckDNS entry made in the web UI with the token as the
+  password never updates. drctl puts the token in the right place, and `list` warns about entries made the
+  other way. `drctl ddns secret` fixes one that has the full name; otherwise delete it and
+  add it again.
+- Use the full DuckDNS name (`home.duckdns.org`, not `home`): with only `home` the router
+  can't look up the current address, so it sends an update every few minutes.
+- For **Cloudflare**, `--login` is the zone name and the secret an API token. The `custom`
+  service needs `--server`, e.g. `www.example.com/update?host=%h&ip=%i` (`%h` host name,
+  `%u` login, `%p` password, `%i` address).
+- `--interface` picks the internet connection (`wan`, `wan2`, …); a host name on several
+  connections needs it for `secret` and `delete`. All commands accept `--dry-run`.
 
 ## SSH
 

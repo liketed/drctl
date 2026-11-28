@@ -233,6 +233,12 @@ func (c *command) readWiFiPassword(file string, fromStdin bool) (string, error) 
 // readNewSecret reads a password from a file, from stdin, or from a hidden
 // prompt (asked twice). It is never taken as an argument.
 func (c *command) readNewSecret(what, file string, fromStdin bool) (string, error) {
+	return c.readNewSecretFlag(what, "password", file, fromStdin)
+}
+
+// readNewSecretFlag is readNewSecret for a command whose flags are
+// --FLAG-file and --FLAG-stdin.
+func (c *command) readNewSecretFlag(what, flag, file string, fromStdin bool) (string, error) {
 	switch {
 	case file != "":
 		b, err := os.ReadFile(file)
@@ -243,7 +249,7 @@ func (c *command) readNewSecret(what, file string, fromStdin bool) (string, erro
 	case fromStdin:
 		line, err := c.env.readLine()
 		if err != nil {
-			return "", fmt.Errorf("no password on standard input")
+			return "", fmt.Errorf("no %s on standard input", flag)
 		}
 		return line, nil
 	case c.env.ReadPassword != nil:
@@ -260,7 +266,7 @@ func (c *command) readNewSecret(what, file string, fromStdin bool) (string, erro
 		}
 		return pw, nil
 	}
-	return "", usagef("give the password with --password-file FILE or --password-stdin (there is no terminal to ask on)")
+	return "", usagef("give the %[1]s with --%[1]s-file FILE or --%[1]s-stdin (there is no terminal to ask on)", flag)
 }
 
 func wifiCreate(ctx context.Context, c *command) error {
