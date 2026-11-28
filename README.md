@@ -29,8 +29,9 @@ from CSV files:
   connection uses, with automatic rollback if a connection doesn't come back.
 - **Static routes**: e.g. to a network behind another router on your LAN.
 - **Dynamic DNS**: keep a name such as `home.duckdns.org` pointed at your internet address.
-- **VPN server**: an L2TP over IPsec server for the built-in VPN clients of macOS, iOS and
-  Windows, with users and ready-to-install profiles for Macs, iPhones and iPads.
+- **VPN servers**: WireGuard (with the WireGuard app on every platform, including
+  Android), and L2TP over IPsec for the built-in VPN clients of macOS, iOS and Windows, with
+  users, ready-to-import WireGuard configurations and profiles for Macs, iPhones and iPads.
 
 Changes go through the UniFi Network application's own API, so they are exactly the
 same as changes made in the web UI (**Settings → Routing → DNS**, and a client's fixed
@@ -183,6 +184,16 @@ drctl vpn user password NAME [--password-file FILE | --password-stdin | --genera
 drctl vpn user delete   NAME
 drctl vpn profile       USER --server HOST --out FILE [--name NAME] [--split-tunnel]
 drctl vpn radius        show|on|off [--secret-file FILE | --secret-stdin]
+
+drctl vpn wireguard create  --subnet ADDR/PREFIX [--name NAME] [--port N] [--interface wan] [--dns IP[,IP]] [--disabled]
+drctl vpn wireguard list    [--format table|csv|json]
+drctl vpn wireguard show    [--server NAME]
+drctl vpn wireguard enable | disable | delete  [--server NAME]
+drctl vpn wireguard set     [--server NAME] [--port N] [--interface wan2] [--dns IP[,IP] | --dns router]
+drctl vpn wireguard user list    [--server NAME] [--format table|csv|json]
+drctl vpn wireguard user add     NAME --endpoint HOST [--server NAME] [--ip ADDR] [--out FILE] [--split-tunnel] [--no-preshared-key]
+drctl vpn wireguard user rekey   NAME --endpoint HOST [--server NAME] [--out FILE] [--split-tunnel] [--no-preshared-key]
+drctl vpn wireguard user delete  NAME [--server NAME]
 
 drctl wifi list     [--format table|csv|json]
 drctl wifi create   NAME --network NET [--password-file FILE | --password-stdin] [--bands 2g,5g,6g] [--hidden] [--disabled]
@@ -686,13 +697,119 @@ drctl ddns delete home.ddns.net
   follows one connection, so after making another one primary, move the entry to it.
   All commands accept `--dry-run`.
 
+## VPN server (WireGuard)
+
+**WireGuard** is the VPN to choose unless a device can't install an app: it is faster
+and simpler than L2TP, uses modern cryptography, and the free **WireGuard app** exists for
+**macOS, iOS, iPadOS, Android, Windows and Linux** (Android has no other option, as it
+lost L2TP). Each device gets its own key pair, so one lost phone is removed without
+touching the others.
+
+### Before you start
+
+The same as for [L2TP](#vpn-server-l2tp-over-ipsec): the router needs a **public IPv4 address**, a
+**dynamic DNS name** such as `home.duckdns.org`, and the **internet connection that is up**
+(`drctl wan list`). Pick a private network for VPN clients that no network uses, e.g.
+`192.168.4.1/24` (a different one from an L2TP server's).
+
+### 1. Create the server
+
+```bash
+drctl vpn wireguard create --subnet 192.168.4.1/24 --name "WireGuard VPN"
+# created WireGuard server "WireGuard VPN" on wan, UDP port 51820, for clients in 192.168.4.1/24
+# the router now accepts WireGuard (UDP 51820) from the internet on wan
+# add users with "drctl vpn wireguard user add NAME --endpoint HOST"
+```
+
+- drctl makes the server's key pair; the port is the router's suggestion (usually 51820),
+  or `--port N`. `--interface wan2` uses Internet 2, `--dns 1.1.1.1` gives clients other DNS
+  servers than the router, `--disabled` creates it switched off.
+- The router accepts WireGuard on that UDP port from the internet. WireGuard doesn't answer
+  anything not signed with a key it knows, so the port reveals nothing to scanners.
+- WireGuard needs no RADIUS server. The router allows several WireGuard servers; with
+  more than one, give the commands below `--server NAME`.
+
+### 2. Add a user for each device
+
+```bash
+drctl vpn wireguard user add anne-phone --endpoint home.duckdns.org
+# added WireGuard user anne-phone (192.168.4.2) to "WireGuard VPN"
+# wrote anne-phone.conf: import it into the WireGuard app (or show it as a QR code: qrencode -t ansiutf8 < anne-phone.conf); it holds the private key, so send it privately and delete it after importing
+```
+
+- drctl makes the device's key pair **on your computer**, gives the router only the public
+  key, and writes the device's configuration (`NAME.conf`, or `--out FILE`, `-` for the
+  terminal). The private key exists only in that file: **the router can't give it to you
+  again**. If the file is lost, make a new one with `drctl vpn wireguard user rekey`.
+- `--endpoint` is your dynamic DNS name; the port is the server's. Each user gets the next
+  free address (or `--ip`), and a random preshared key as an extra secret
+  (`--no-preshared-key` leaves it out).
+- `--split-tunnel` sends only your home networks through the VPN instead of everything.
+
+### 3. Set up devices
+
+Install the **WireGuard app** (App Store, Google Play, <https://www.wireguard.com/install/>),
+then import the device's `.conf` file:
+
+- **iPhone / iPad:** AirDrop the file to the device and open it with WireGuard, or in the
+  app tap **+** → **Create from file or archive**. To scan instead, show the configuration
+  as a QR code on your computer (`brew install qrencode`, then
+  `qrencode -t ansiutf8 < anne-phone.conf`) and tap **+** → **Create from QR code**.
+  Allow WireGuard to add a VPN configuration.
+- **Android:** in the app tap **+** → **Scan from QR code** or **Import from file or
+  archive**.
+- **macOS:** in the WireGuard app (Mac App Store): **Import tunnel(s) from file**.
+- **Windows:** in the WireGuard app: **Import tunnel(s) from file**.
+- **Linux:** `sudo cp anne-phone.conf /etc/wireguard/wg0.conf && sudo wg-quick up wg0`.
+
+Delete the `.conf` file once it is imported: it holds the device's private key.
+
+### 4. Connect and test from outside
+
+**Test from outside your home**, e.g. a phone on mobile data with Wi-Fi off: from inside,
+the router can't tell whether the VPN works from the internet. Switch the tunnel on in the
+WireGuard app; it shows the time of the latest handshake once the router has answered.
+Then open your router at `http://192.168.1.1`, or check `curl -4 https://ifconfig.me`
+shows your home address.
+
+### Managing the VPN
+
+```bash
+drctl vpn wireguard list                      # servers, ports, number of users
+drctl vpn wireguard show                      # one server, with its public key
+drctl vpn wireguard user list                 # users, addresses, public keys
+drctl vpn wireguard user rekey anne-phone --endpoint home.duckdns.org   # new keys and file; the old one stops working
+drctl vpn wireguard user delete anne-phone    # that device can't connect any more
+drctl vpn wireguard set --interface wan2      # follow Internet 2; or --port, --dns
+drctl vpn wireguard disable                   # closes the port; enable opens it again
+drctl vpn wireguard delete                    # the server and all its users
+```
+
+- **A lost or stolen device:** `drctl vpn wireguard user delete NAME`. Nothing else
+  changes: every device has its own keys.
+- After `set --port`, every device's configuration needs the new port: `user rekey` makes
+  new files.
+- All commands accept `--dry-run`.
+
+### Troubleshooting
+
+- **The app never shows a handshake:** the server is on a connection without an address
+  (drctl warns when you create or enable it; `drctl vpn wireguard set --interface wan2`), the
+  dynamic DNS name doesn't point at your address (`dig +short home.duckdns.org`), or the
+  router has no public address.
+- **A handshake, but nothing loads:** the device's file was made with `--split-tunnel`, or
+  for another server; make a new one with `user rekey`.
+- **It worked, then stopped after a key change:** the device still has the old file; import
+  the new one.
+
 ## VPN server (L2TP over IPsec)
 
 A VPN lets your laptop or phone use your home network from anywhere: reach devices at
 home, and send your traffic out through your home connection. The router's **L2TP over
 IPsec** server works with the VPN clients built into **macOS, iOS, iPadOS and Windows**, so
 nothing has to be installed on them. Android 12 and later have no L2TP client, so they can't
-use it.
+use it: use [WireGuard](#vpn-server-wireguard) for them (and for anything that can install
+an app).
 
 Setting it up takes four steps: check that the router can be reached from the internet,
 create the server, add users, then set up each device. drctl does the router side; this
