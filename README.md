@@ -29,6 +29,8 @@ from CSV files:
   connection uses, with automatic rollback if a connection doesn't come back.
 - **Static routes**: e.g. to a network behind another router on your LAN.
 - **Dynamic DNS**: keep a name such as `home.duckdns.org` pointed at your internet address.
+- **VPN server**: an L2TP over IPsec server for the built-in VPN clients of macOS, iOS and
+  Windows, with users and ready-to-install profiles for Macs, iPhones and iPads.
 
 Changes go through the UniFi Network application's own API, so they are exactly the
 same as changes made in the web UI (**Settings → Routing → DNS**, and a client's fixed
@@ -157,6 +159,19 @@ drctl ddns list     [--format table|csv|json]
 drctl ddns add      SERVICE HOST-NAME [--login L] [--secret-file FILE | --secret-stdin] [--interface wan] [--server S]
 drctl ddns secret   HOST-NAME [--secret-file FILE | --secret-stdin] [--interface wan]
 drctl ddns delete   HOST-NAME [--interface wan]
+
+drctl vpn l2tp create   --subnet ADDR/PREFIX [--name NAME] [--interface wan] [--dns IP[,IP]] [--key-file FILE | --key-stdin] [--disabled] [--legacy-ciphers] [--require-mschapv2]
+drctl vpn l2tp show     [--show-key]
+drctl vpn l2tp enable | disable
+drctl vpn l2tp key      [--key-file FILE | --key-stdin]
+drctl vpn l2tp interface wan|wan2
+drctl vpn l2tp delete
+drctl vpn user list     [--format table|csv|json]
+drctl vpn user add      NAME [--password-file FILE | --password-stdin | --generate]
+drctl vpn user password NAME [--password-file FILE | --password-stdin | --generate]
+drctl vpn user delete   NAME
+drctl vpn profile       USER --server HOST --out FILE [--name NAME] [--split-tunnel]
+drctl vpn radius        show|on|off [--secret-file FILE | --secret-stdin]
 
 drctl wifi list     [--format table|csv|json]
 drctl wifi create   NAME --network NET [--password-file FILE | --password-stdin] [--bands 2g,5g,6g] [--hidden] [--disabled]
@@ -631,9 +646,9 @@ drctl ddns add cloudflare home.example.com --login example.com --secret-file cf-
 drctl ddns add noip home.ddns.net --login me@example.com --interface wan2
 
 drctl ddns list
-# INTERFACE  SERVICE     HOST NAME          LOGIN        SERVER
-# wan        duckdns     home.duckdns.org   (token)
-# wan2       noip        home.ddns.net      me@example.com
+# INTERFACE  SERVICE     HOST NAME         LOGIN           SERVER
+# wan        duckdns     home.duckdns.org  (token)
+# wan2       noip        home.ddns.net     me@example.com
 
 drctl ddns secret home.duckdns.org --secret-stdin < new-token   # a new token or password
 drctl ddns delete home.ddns.net
@@ -653,6 +668,189 @@ drctl ddns delete home.ddns.net
   `%u` login, `%p` password, `%i` address).
 - `--interface` picks the internet connection (`wan`, `wan2`, …); a host name on several
   connections needs it for `secret` and `delete`. All commands accept `--dry-run`.
+
+## VPN server (L2TP over IPsec)
+
+A VPN lets your laptop or phone use your home network from anywhere: reach devices at
+home, and send your traffic out through your home connection. The router's **L2TP over
+IPsec** server works with the VPN clients built into **macOS, iOS, iPadOS and Windows**, so
+nothing has to be installed on them. Android 12 and later have no L2TP client, so they can't
+use it.
+
+Setting it up takes four steps: check that the router can be reached from the internet,
+create the server, add users, then set up each device. drctl does the router side; this
+section also shows how to set up the devices.
+
+### Before you start
+
+1. **The router needs a public IPv4 address.** Compare the address in `drctl wan list` (or
+   `drctl status`) with the one websites see, e.g. from <https://ifconfig.me> on a computer
+   at home. If they differ, or the router's starts with `100.64`–`100.127`, your provider
+   shares addresses between customers (CGNAT) and nothing on the internet can reach the
+   router: ask the provider for a public address, or use another kind of VPN.
+
+2. **Give your address a name** that keeps working when it changes, with dynamic DNS (see
+   [Dynamic DNS](#dynamic-dns)). For example, after creating `home` at <https://www.duckdns.org>:
+
+   ```bash
+   drctl ddns add duckdns home.duckdns.org --interface wan   # asks for the DuckDNS token
+   dig +short home.duckdns.org                               # should print your address
+   ```
+
+3. **Find the connection that carries your traffic.** With two internet connections, use
+   the one that is up and in use:
+
+   ```bash
+   drctl wan list
+   # NAME        PORT    TYPE   LOGIN            VLAN  STATE  IP            ROLE
+   # Internet 1  Port 4  PPPOE  user@example.net 10    up     203.0.113.7   primary
+   ```
+
+   `wan` is Internet 1, `wan2` Internet 2. A VPN server on a connection without an address
+   doesn't start, and drctl warns you if you pick one.
+
+4. **Choose a network for VPN clients:** a private range no network of yours uses, written
+   as the router's address on it, e.g. `192.168.3.1/24` (clients get 192.168.3.2–254).
+
+### 1. Create the server
+
+```bash
+drctl vpn l2tp create --subnet 192.168.3.1/24 --name "Home VPN"
+# turned on the router's RADIUS server (VPN users need it; it is not reachable from the internet)
+# created L2TP server "Home VPN" on wan for clients in 192.168.3.1/24
+# pre-shared key: 7fKq3vNw...                    (32 random characters)
+# (every user needs it; drctl vpn l2tp show --show-key shows it again)
+# the router now accepts IPsec (UDP 500 and 4500) from the internet on wan
+```
+
+- The **pre-shared key** ("shared secret" on Macs and iPhones) is the same for every user.
+  drctl makes a random 32-character one; give your own with `--key-file FILE` or
+  `--key-stdin` (at least 16 printable characters, no spaces). Keep it in a password manager.
+- `--interface wan2` uses Internet 2. `--dns 1.1.1.1` gives clients other DNS servers than
+  the router (at most two). `--disabled` creates it switched off.
+- The router accepts IPsec (UDP 500 and 4500, and ESP) from the internet, and L2TP (UDP
+  1701) only inside IPsec. Users sign in through the router's own **RADIUS server**, which
+  drctl turns on with a random shared secret; the firewall keeps it unreachable from the
+  internet.
+- The router allows one L2TP server.
+
+### 2. Add users
+
+Each person (or device) gets a name and password:
+
+```bash
+drctl vpn user add anne                   # asks for the password twice
+drctl vpn user add bob --generate         # makes a random password and shows it
+# added VPN user bob
+# password: Xr8mPq2vT6...
+drctl vpn user list
+```
+
+Passwords need at least 8 printable characters; they are never arguments (use
+`--password-file` or `--password-stdin` in scripts).
+
+### 3. Set up devices
+
+Clients connect to your dynamic DNS name (`home.duckdns.org`). Every device needs:
+
+| Setting | Value |
+|---|---|
+| Type | L2TP over IPsec (Windows: "L2TP/IPsec with pre-shared key") |
+| Server | `home.duckdns.org` |
+| Account / user name | the VPN user, e.g. `anne` |
+| Password | that user's password |
+| Shared secret / pre-shared key | `drctl vpn l2tp show --show-key` |
+| Send all traffic | on, to reach your home network and use your home connection |
+
+**Mac, iPhone and iPad: a profile does it all.** drctl writes a configuration profile with
+every setting above, so nothing has to be typed:
+
+```bash
+drctl vpn profile anne --server home.duckdns.org --out anne.mobileconfig
+# wrote anne.mobileconfig for anne: it holds the password and pre-shared key, so send it privately and delete it after installing
+```
+
+- **macOS:** open the file, then **System Settings → General → Device Management**, choose
+  the profile and click **Install**. It is unsigned, so macOS warns first.
+- **iPhone / iPad:** AirDrop the file to the device (or open it from Files), then
+  **Settings → Profile Downloaded → Install**.
+- Delete the file afterwards: it holds the password and the pre-shared key. `--name`
+  changes the VPN's name on the device (default "Home VPN"); `--split-tunnel` sends only
+  traffic for the VPN subnet through it.
+
+**macOS by hand:** System Settings → **VPN** → **Add VPN Configuration** → **L2TP over
+IPSec**: Display name, Server address `home.duckdns.org`, Account name, User
+authentication **Password**, Machine authentication **Shared secret**, and under Options
+turn on **Send all traffic over VPN connection**. Check the server address carefully: a
+typo shows only as "Host not found" in the system log.
+
+**iPhone / iPad by hand:** Settings → General → **VPN & Device Management** → VPN → **Add
+VPN Configuration** → Type **L2TP**: Description, Server, Account, Password, Secret, and
+**Send All Traffic** on.
+
+**Windows 10 and 11:** Settings → Network & internet → **VPN** → **Add VPN**: VPN provider
+**Windows (built-in)**, Server name `home.duckdns.org`, VPN type **L2TP/IPsec with
+pre-shared key**, the pre-shared key, Type of sign-in info **User name and password**, and
+the user name and password. Windows sends all traffic through the VPN by default.
+
+### 4. Connect and test from outside
+
+**Test from outside your home**, e.g. with the laptop on a phone's hotspot: from inside, the
+router can't tell whether the VPN would work from the internet.
+
+- **macOS:** connect from **System Settings → VPN** or the VPN menu-bar icon.
+  Started from the command line (`scutil --nc start`), macOS can't read the shared secret
+  from its keychain and fails with "incorrect user shared secret found".
+- **iPhone / iPad:** Settings → VPN, or Control Center.
+- **Windows:** the network icon in the taskbar → VPN → Connect.
+
+Once connected:
+
+```bash
+curl -4 https://ifconfig.me     # your home address: traffic goes out at home
+ping 192.168.1.1                # the router's LAN address (it doesn't answer on 192.168.3.1)
+ssh nas.home.internal           # devices at home, by name or address
+```
+
+### Managing the VPN
+
+```bash
+drctl vpn l2tp show                 # name, connection, subnet, DNS, enabled
+drctl vpn l2tp show --show-key      # ... and the pre-shared key
+drctl vpn l2tp disable              # closes the ports; enable opens them again
+drctl vpn l2tp key                  # a new random pre-shared key (shown once)
+drctl vpn l2tp interface wan2       # move it to Internet 2
+drctl vpn user password anne        # a new password (asks; or --generate)
+drctl vpn user delete bob
+drctl vpn l2tp delete               # users are kept
+drctl vpn radius off                # once no VPN server uses it
+```
+
+- **When someone should lose access**, delete their user. Because the pre-shared key is
+  shared, also change it (`drctl vpn l2tp key`) if they knew it, then give everyone the new
+  one: make new profiles, or edit the shared secret on each device.
+- `drctl vpn radius show|on|off` manages the RADIUS server directly; drctl refuses to turn it
+  off while the L2TP server uses it. `on` keeps its shared secret, or takes a new one with
+  `--secret-file` or `--secret-stdin`.
+- All commands accept `--dry-run`.
+
+### Troubleshooting
+
+- **It doesn't connect from anywhere, and drctl warned "has no address"**: the server is on a
+  connection that is down. `drctl wan list` shows which one is up; move the server with
+  `drctl vpn l2tp interface wan2`. (The router logs "AddressSelector is not ready".)
+- **"Host not found" / the name doesn't resolve:** check `dig +short home.duckdns.org`
+  prints your router's address, and that the device has the name right.
+- **It works at home but not outside, or the other way round:** only a test from outside
+  counts; check the router has a public address (see *Before you start*).
+- **macOS: "incorrect user shared secret found"** when started with `scutil --nc start`:
+  start it from System Settings or the menu bar instead. If it also fails there, the shared
+  secret on the Mac doesn't match `drctl vpn l2tp show --show-key`.
+- **"Authentication failed"**: the user name or password is wrong, or the user was deleted
+  (`drctl vpn user list`). After `drctl vpn l2tp key`, every device needs the new key.
+- **Old clients** that can't connect may need weak ciphers: create the server with
+  `--legacy-ciphers` (less secure).
+- **Android** has no L2TP client from Android 12 on.
 
 ## SSH
 
