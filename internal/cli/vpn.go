@@ -129,8 +129,11 @@ func vpnRADIUS(ctx context.Context, c *command) error {
 			return err
 		}
 		for _, s := range servers {
-			if s.VPNType == unifi.VPNTypeL2TP {
+			switch s.VPNType {
+			case unifi.VPNTypeL2TP:
 				return fmt.Errorf("the L2TP server %q uses the RADIUS server for its users; delete it first (drctl vpn l2tp delete)", s.Name)
+			case unifi.VPNTypeOpenVPN:
+				return fmt.Errorf("the OpenVPN server %q uses the RADIUS server for its users; delete it first (drctl vpn openvpn delete)", s.Name)
 			}
 		}
 		if !rs.Enabled {
