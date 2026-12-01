@@ -105,6 +105,7 @@ The rest can be set per command or in the environment:
 | `--login-retry DUR` | – | `2m` | Keep retrying this long when the router's login limit is reached; `0` fails at once |
 | `--no-session` | `DRCTL_SESSION=off` | off | Don't reuse or keep the login session |
 | `--ca-cert FILE` | `DREAMROUTER_CA_CERT` | – | Verify the router's certificate against this CA (see below) |
+| – | `DREAMROUTER_INSECURE` | `true` | `false` verifies the router's certificate against the system's trusted CAs (see below) |
 
 Options can go anywhere on the command line.
 
@@ -122,6 +123,17 @@ drctl status
 
 Only that CA is trusted then. If the router presents a certificate it didn't sign, or the
 host isn't one the certificate covers, drctl stops and says which.
+
+If the machine already trusts your CA (on macOS, in the System keychain; on Linux, in the
+system's CA bundle), you don't need the CA file: `DREAMROUTER_INSECURE=false` verifies the
+router against the system's trusted CAs. The Terraform provider reads the same variable.
+
+```bash
+export DREAMROUTER_INSECURE=false          # "insecure" means skipping the check
+export DREAMROUTER_HOST=gw.home.internal
+```
+
+A CA file, if given, is used instead, whatever `DREAMROUTER_INSECURE` says.
 
 **drctl keeps its login session between runs**, so it seldom logs in: the session is saved
 after each command and reused until the router ends it, after which drctl logs in again
@@ -1207,7 +1219,8 @@ same contents.
 - The router refuses to activate an expired certificate. It doesn't renew uploaded ones:
   `drctl cert list` shows how long is left.
 - `drctl` doesn't check the router's certificate unless you give it the CA with
-  `--ca-cert` or `DREAMROUTER_CA_CERT` ([Logging in](#logging-in)). Without it, drctl keeps
+  `--ca-cert` or `DREAMROUTER_CA_CERT`, or set `DREAMROUTER_INSECURE=false`
+  ([Logging in](#logging-in)). Without it, drctl keeps
   working whichever certificate is active. With it, it verifies the router from then on.
 - Deleting the active certificate also switches back to the router's own.
 

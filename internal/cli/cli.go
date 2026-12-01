@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -406,9 +407,13 @@ func (c *command) connect() (*unifi.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	insecure, err := c.insecure()
+	if err != nil {
+		return nil, err
+	}
 	api, err := env.newClient(unifi.Config{
 		Host: host, Site: c.site, Username: user, Password: password, Session: session,
-		InsecureSkipVerify: env.Insecure, CACertPEM: ca,
+		InsecureSkipVerify: insecure, CACertPEM: ca,
 		LoginRetryTimeout: c.loginRetry,
 		Logf: func(_ context.Context, msg string) {
 			fmt.Fprintf(env.Stderr, "drctl: %s\n", msg)
@@ -437,6 +442,23 @@ func (c *command) caCert() ([]byte, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading the CA certificate: %w", err)
+	}
+	return b, nil
+}
+
+// insecure reports whether to skip checking the router's certificate: yes
+// by default (out of the box it is self-signed), no with
+// DREAMROUTER_INSECURE=false, which checks it against the system's trusted
+// CAs. A CA given with --ca-cert or DREAMROUTER_CA_CERT is used instead
+// either way.
+func (c *command) insecure() (bool, error) {
+	v := strings.TrimSpace(c.env.Getenv("DREAMROUTER_INSECURE"))
+	if v == "" {
+		return c.env.Insecure, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("DREAMROUTER_INSECURE is %q; use true or false", v)
 	}
 	return b, nil
 }
