@@ -173,6 +173,12 @@ Usage:
   drctl vpn openvpn set     [--port N] [--protocol udp|tcp] [--interface wan2] [--dns IP[,IP] | --dns router]
   drctl vpn openvpn config  --endpoint HOST [--out FILE] [--split-tunnel]   the clients' .ovpn file (users: drctl vpn user)
 
+  drctl cert list       [--format table|csv|json]          certificates for the router's web interface
+  drctl cert add        NAME --cert FILE --key FILE [--activate]
+  drctl cert activate   NAME
+  drctl cert deactivate [NAME]                              back to the router's own self-signed certificate
+  drctl cert delete     NAME
+
   drctl wifi list     [--format table|csv|json]
   drctl wifi create   NAME --network NET [--password-file FILE | --password-stdin] [--bands 2g,5g,6g] [--hidden] [--disabled]
   drctl wifi password NAME [--password-file FILE | --password-stdin]
@@ -270,6 +276,8 @@ func run(ctx context.Context, args []string, env *Env) error {
 		"clients": {"list": clientsList, "show": clientsShow, "name": clientsName, "note": clientsNote,
 			"block": clientsBlock, "unblock": clientsUnblock, "forget": clientsForget},
 		"ssh": {"show": sshShow, "router": sshRouter, "devices": sshDevices},
+		"cert": {"list": certList, "add": certAdd, "activate": certActivate, "deactivate": certDeactivate,
+			"delete": certDelete},
 		"backup": {"list": backupList, "download": backupDownload, "delete": backupDelete,
 			"schedule": backupSchedule, "restore": backupRestore},
 		"portforward": {"list": portforwardList, "add": portforwardAdd, "delete": portforwardDelete,
