@@ -1253,8 +1253,9 @@ drctl ssh devices off
 ```bash
 drctl status
 # Dream Router 7 (UDMA67A), UniFi OS 5.1.33, Network 10.6.106, up 6d 17h
-# internet:   ok, 203.0.113.7, Example ISP (AS64500)
-#             eth3 2.5 Gbps, PPPoE, latency 5 ms, 100% available, 2 drops, up 2d 6h
+# internet:   ok, 203.0.113.7, Example ISP (AS64500), via Internet 2
+#             eth2 1 Gbps, PPPoE, latency 5 ms, 100% available, 2 drops, up 2d 6h
+# internet 1: down (eth3)
 # system:     CPU 9.9%, memory 58.1% of 3.0 GB, CPU temperature 59.8°C, load 3.96
 # clients:    41 connected (20 wired, 21 Wi-Fi)
 # devices:    Dream Router 7 5.1.33.34087, U7 Pro 8.7.11.19419
@@ -1264,7 +1265,9 @@ drctl status
 
 - **internet**: whether the internet is reachable, the public (WAN) IP address and the
   provider; then the WAN port and its link speed, latency, the router's availability
-  measurement, connection drops, and how long the connection has been up.
+  measurement, connection drops, and how long the connection has been up. With several
+  internet connections, this is the one in use (`via Internet 2` after a failover, or
+  when Internet 2 is primary), and the others follow, up (standing by) or down.
 - **devices**: the router, access points and switches with their firmware. **updates**
   lists any firmware (or Network application) updates available.
 - A **health** line appears only when part of the network reports a problem.

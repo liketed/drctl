@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/pem"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +19,7 @@ import (
 func TestCACert(t *testing.T) {
 	r := fakerouter.New()
 	defer r.Close()
-	r.Config.ErrorLog = nil
+	r.Config.ErrorLog = log.New(io.Discard, "", 0)
 	dir := t.TempDir()
 	routerCA := filepath.Join(dir, "router-ca.crt")
 	otherCA := filepath.Join(dir, "other-ca.crt")
@@ -53,7 +55,7 @@ func TestCACert(t *testing.T) {
 func TestInsecureEnv(t *testing.T) {
 	r := fakerouter.New()
 	defer r.Close()
-	r.Config.ErrorLog = nil
+	r.Config.ErrorLog = log.New(io.Discard, "", 0)
 	run := func(env map[string]string, args ...string) (int, string) {
 		var out, errOut bytes.Buffer
 		env["DREAMROUTER_HOST"], env["UNIFI_PASS"] = r.Host(), fakerouter.Password
