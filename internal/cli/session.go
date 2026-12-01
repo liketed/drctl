@@ -93,7 +93,11 @@ func logout(ctx context.Context, c *command) error {
 		c.out("no saved login for %s@%s", user, host)
 		return nil
 	}
-	api, err := c.env.newClient(unifi.Config{Host: host, Site: c.site, Username: user, Session: s, InsecureSkipVerify: c.env.Insecure})
+	ca, err := c.caCert()
+	if err != nil {
+		return err
+	}
+	api, err := c.env.newClient(unifi.Config{Host: host, Site: c.site, Username: user, Session: s, InsecureSkipVerify: c.env.Insecure, CACertPEM: ca})
 	if err == nil {
 		err = api.Logout(ctx)
 	}

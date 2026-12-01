@@ -325,6 +325,7 @@ type command struct {
 	dryRun     bool
 	loginRetry time.Duration
 	noSession  bool
+	caCertFile string
 
 	sessionPath string // where this command's session is kept, "" for none
 
@@ -346,6 +347,7 @@ func (c *command) flags(usage string) *flag.FlagSet {
 	c.fs.BoolVar(&c.dryRun, "dry-run", false, "show what would change without changing anything")
 	c.fs.DurationVar(&c.loginRetry, "login-retry", 2*time.Minute, "keep retrying this long when the router's login limit is reached")
 	c.fs.BoolVar(&c.noSession, "no-session", false, "don't reuse or keep the login session (also DRCTL_SESSION=off)")
+	c.fs.StringVar(&c.caCertFile, "ca-cert", "", "verify the router's certificate against this CA certificate (PEM) instead of skipping the check (default $DREAMROUTER_CA_CERT)")
 	return c.fs
 }
 
@@ -400,10 +402,14 @@ func (c *command) connect() (*unifi.Client, error) {
 		}
 		password = p
 	}
+	ca, err := c.caCert()
+	if err != nil {
+		return nil, err
+	}
 	api, err := env.newClient(unifi.Config{
 		Host: host, Site: c.site, Username: user, Password: password, Session: session,
-		InsecureSkipVerify: env.Insecure,
-		LoginRetryTimeout:  c.loginRetry,
+		InsecureSkipVerify: env.Insecure, CACertPEM: ca,
+		LoginRetryTimeout: c.loginRetry,
 		Logf: func(_ context.Context, msg string) {
 			fmt.Fprintf(env.Stderr, "drctl: %s\n", msg)
 		},
@@ -413,6 +419,26 @@ func (c *command) connect() (*unifi.Client, error) {
 	}
 	c.api = api
 	return api, nil
+}
+
+// caCert reads the CA certificate given with --ca-cert or
+// DREAMROUTER_CA_CERT, or returns nil: then the router's certificate isn't
+// checked (out of the box it is self-signed).
+func (c *command) caCert() ([]byte, error) {
+	path := firstNonEmpty(c.caCertFile, c.env.Getenv("DREAMROUTER_CA_CERT"))
+	if path == "" {
+		return nil, nil
+	}
+	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+		if home, err := os.UserHomeDir(); err == nil {
+			path = filepath.Join(home, rest)
+		}
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading the CA certificate: %w", err)
+	}
+	return b, nil
 }
 
 // out prints a result line; with --dry-run, "created" becomes "would create".
