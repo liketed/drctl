@@ -24,6 +24,8 @@ from CSV files:
 - **Backups and restores** of all the router's network settings, and the automatic
   backup schedule.
 - **SSH**: switching SSH to the router, or to access points, on and off.
+- **The router's HTTPS certificate**: replacing the self-signed `unifi.local` certificate
+  with one from your own certificate authority, so browsers trust the web interface.
 - **Networks and Wi-Fi networks**: e.g. a Wi-Fi network for children with its own DNS.
 - **Internet connections**: PPPoE login, VLAN, DHCP or static, DNS, and which port each
   connection uses, with automatic rollback if a connection doesn't come back.
@@ -219,6 +221,12 @@ drctl backup download  [FILE] [--auto NAME | --latest] [--history DAYS] [--force
 drctl backup schedule  [--daily | --weekly | --monthly | --off] [--at HH:MM] [--history DAYS]
 drctl backup delete    NAME
 drctl backup restore   FILE [--yes] [--no-safety-backup]
+
+drctl cert list       [--format table|csv|json]
+drctl cert add        NAME --cert FILE --key FILE [--activate]
+drctl cert activate   NAME
+drctl cert deactivate [NAME]
+drctl cert delete     NAME
 
 drctl ssh [--format text|json]
 drctl ssh router  on|off
@@ -1078,6 +1086,113 @@ drctl vpn radius off                # once no VPN server uses it
 - **Old clients** that can't connect may need weak ciphers: create the server with
   `--legacy-ciphers` (less secure).
 - **Android** has no L2TP client from Android 12 on.
+
+## The router's HTTPS certificate
+
+Out of the box the router's web interface and API (`https://192.168.1.1`) use a
+self-signed certificate for `unifi.local`, so every browser warns about it. If your
+devices already trust a certificate authority (CA) of your own, issue the router a
+certificate from it and upload it; the warning goes away on every device that trusts the
+CA.
+
+`drctl cert` uses the router's own certificate manager (UniFi OS: **Settings → Control
+Plane → Console → Certificates**), so the certificate survives firmware updates and can be
+switched back at any time.
+
+Only the **Owner** and **Super Administrators** may manage certificates. If `drctl` logs
+in with a local account limited to the Network application (a custom role), the router
+answers `HTTP 403: Forbidden`. Either give that account the Super Administrator role in
+**Settings → Admins & Users**, or upload the certificate once in the web interface while
+logged in as the owner (same page as above: add it, then make it active).
+
+### 1. Give the router a name
+
+Browsers want a name, and the router refuses a certificate without one (an IP address
+alone isn't enough). Add a DNS record, e.g.:
+
+```bash
+drctl dns add gw.home.internal 192.168.1.1
+```
+
+### 2. Issue the certificate from your CA
+
+The certificate must have:
+
+- the router's name, and its IP address if you also open it by address, as **Subject
+  Alternative Names** (browsers ignore the Common Name);
+- **extended key usage: server authentication**;
+- a validity of **825 days or less**. iPhones, iPads and Macs refuse longer ones, even
+  from a CA they trust;
+- an RSA or EC key **without a passphrase**.
+
+With OpenSSL, where your CA is `ca.crt` and `ca.key`:
+
+```bash
+cat > gw.home.internal.cnf <<'CNF'
+[req]
+distinguished_name = dn
+prompt = no
+req_extensions = v3
+[dn]
+CN = gw.home.internal
+[v3]
+subjectAltName = DNS:gw.home.internal, IP:192.168.1.1
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth
+CNF
+openssl genrsa -out gw.home.internal.key 2048
+openssl req -new -key gw.home.internal.key -config gw.home.internal.cnf -out gw.home.internal.csr
+openssl x509 -req -in gw.home.internal.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -days 825 -sha256 -extfile gw.home.internal.cnf -extensions v3 -out gw.home.internal.crt
+```
+
+If your CA uses an intermediate certificate, append it to `gw.home.internal.crt` after
+the router's certificate.
+
+### 3. Upload and activate it
+
+```bash
+drctl cert add gw.home.internal --cert gw.home.internal.crt --key gw.home.internal.key --activate
+# uploaded certificate "gw.home.internal"
+# activated it: the router's web interface and API now use it (the web server reloads; open pages may need a refresh)
+```
+
+Before uploading, `drctl` checks the files and stops on anything the router would refuse:
+a key that isn't the certificate's, an encrypted key, an expired certificate, or no host
+name. It **warns** about what the router accepts but browsers won't: validity over 825
+days, no server-authentication usage, no Subject Alternative Names, or a certificate that
+doesn't cover the address `drctl` is using for the router (`--host`).
+
+Nothing restarts: the router's web server reloads with the new certificate, and VPNs and
+the network aren't affected. Then open `https://gw.home.internal`; there should be no
+warning on a device that trusts your CA.
+
+Without `--activate` the certificate is only stored; `drctl cert activate NAME` switches
+to it later.
+
+### List, switch back, renew
+
+```bash
+drctl cert list
+# NAME              STATE   NAMES                           ISSUER         VALID TO    EXPIRES        SOURCE
+# gw.home.internal  active  gw.home.internal, 192.168.1.1   My Home CA     2029-03-05  in 824 days    uploaded
+
+drctl cert deactivate        # back to the router's own self-signed certificate (the upload is kept)
+drctl cert delete gw.home.internal
+```
+
+To renew, issue a new certificate (step 2), upload it under a new name with `--activate`,
+then delete the old one. The router refuses a second certificate with the same name or the
+same contents.
+
+- The private key is read from the file and sent only to the router. `drctl` never
+  prints it, and the router's certificate list doesn't include it.
+- The router refuses to activate an expired certificate. It doesn't renew uploaded ones:
+  `drctl cert list` shows how long is left.
+- `drctl` itself doesn't check the router's certificate, so it keeps working whichever
+  certificate is active.
+- Deleting the active certificate also switches back to the router's own.
 
 ## SSH
 
