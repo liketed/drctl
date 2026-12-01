@@ -97,7 +97,11 @@ func logout(ctx context.Context, c *command) error {
 	if err != nil {
 		return err
 	}
-	api, err := c.env.newClient(unifi.Config{Host: host, Site: c.site, Username: user, Session: s, InsecureSkipVerify: c.env.Insecure, CACertPEM: ca})
+	insecure, err := c.insecure()
+	if err != nil {
+		return err
+	}
+	api, err := c.env.newClient(unifi.Config{Host: host, Site: c.site, Username: user, Session: s, InsecureSkipVerify: insecure, CACertPEM: ca})
 	if err == nil {
 		err = api.Logout(ctx)
 	}
