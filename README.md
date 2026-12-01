@@ -104,8 +104,24 @@ The rest can be set per command or in the environment:
 | `--dry-run` | – | off | Show what would change without changing anything |
 | `--login-retry DUR` | – | `2m` | Keep retrying this long when the router's login limit is reached; `0` fails at once |
 | `--no-session` | `DRCTL_SESSION=off` | off | Don't reuse or keep the login session |
+| `--ca-cert FILE` | `DREAMROUTER_CA_CERT` | – | Verify the router's certificate against this CA (see below) |
 
 Options can go anywhere on the command line.
+
+**The router's certificate.** Out of the box the router's certificate is self-signed, so
+drctl doesn't check it. If you've given the router a certificate from your own CA
+([below](#the-routers-https-certificate)), point drctl at the CA's certificate and it
+verifies the router on every connection, on any machine, whether or not the machine trusts
+the CA:
+
+```bash
+export DREAMROUTER_CA_CERT=~/ca/ca.crt     # the CA's certificate (public), not its key
+export DREAMROUTER_HOST=gw.home.internal   # a name or address the router's certificate covers
+drctl status
+```
+
+Only that CA is trusted then. If the router presents a certificate it didn't sign, or the
+host isn't one the certificate covers, drctl stops and says which.
 
 **drctl keeps its login session between runs**, so it seldom logs in: the session is saved
 after each command and reused until the router ends it, after which drctl logs in again
@@ -1190,8 +1206,9 @@ same contents.
   prints it, and the router's certificate list doesn't include it.
 - The router refuses to activate an expired certificate. It doesn't renew uploaded ones:
   `drctl cert list` shows how long is left.
-- `drctl` itself doesn't check the router's certificate, so it keeps working whichever
-  certificate is active.
+- `drctl` doesn't check the router's certificate unless you give it the CA with
+  `--ca-cert` or `DREAMROUTER_CA_CERT` ([Logging in](#logging-in)). Without it, drctl keeps
+  working whichever certificate is active. With it, it verifies the router from then on.
 - Deleting the active certificate also switches back to the router's own.
 
 ## SSH
