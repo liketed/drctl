@@ -49,6 +49,9 @@ func statusCmd(ctx context.Context, c *command) error {
 		}
 		inet = append(inet, isp)
 	}
+	if len(s.WANs) > 1 && in.NetworkGroup != "" {
+		inet = append(inet, "via "+connectionName(in.NetworkGroup)) // which connection, when there are several
+	}
 	if !in.Up && in.Interface != "" {
 		inet = append(inet, "WAN link down")
 	}
@@ -80,15 +83,20 @@ func statusCmd(ctx context.Context, c *command) error {
 		add("", strings.Join(link, ", "))
 	}
 
+	// The other connections: standing by, or down.
+	active := in.NetworkGroup
+	if active == "" {
+		active = "WAN"
+	}
 	for _, l := range s.WANs {
-		if l.NetworkGroup == "WAN" {
+		if l.NetworkGroup == active {
 			continue
 		}
 		state := "down"
 		if l.Up {
 			state = "up, " + l.IP
 		}
-		add("internet "+strings.TrimPrefix(l.NetworkGroup, "WAN"), fmt.Sprintf("%s (%s)", state, l.Interface))
+		add(strings.ToLower(connectionName(l.NetworkGroup)), fmt.Sprintf("%s (%s)", state, l.Interface))
 	}
 
 	sy := s.System
@@ -239,7 +247,7 @@ func statusJSON(s unifi.Status) map[string]any {
 		"name": s.Name, "model": s.Model, "os_version": s.OSVersion, "network_version": s.NetworkVersion,
 		"timezone": s.Timezone, "uptime_seconds": int64(s.Uptime / time.Second),
 		"internet": map[string]any{
-			"status": in.Status, "up": in.Up, "ip": in.IP, "isp": in.ISP, "asn": in.ASN, "interface": in.Interface,
+			"status": in.Status, "network_group": in.NetworkGroup, "up": in.Up, "ip": in.IP, "isp": in.ISP, "asn": in.ASN, "interface": in.Interface,
 			"link_mbps": in.LinkMbps, "pppoe": in.PPPoE, "latency_ms": in.LatencyMs, "availability_percent": in.Availability,
 			"drops": in.Drops, "uptime_seconds": int64(in.InternetUptime / time.Second),
 		},
@@ -260,4 +268,14 @@ func wansJSON(links []unifi.WANLink) []map[string]any {
 		out = append(out, map[string]any{"network_group": l.NetworkGroup, "interface": l.Interface, "up": l.Up, "ip": l.IP})
 	}
 	return out
+}
+
+// connectionName is the web interface's name for a network group: "WAN" is
+// Internet 1, "WAN2" Internet 2.
+func connectionName(group string) string {
+	n := strings.TrimPrefix(group, "WAN")
+	if n == "" {
+		n = "1"
+	}
+	return "Internet " + n
 }

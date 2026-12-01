@@ -15,7 +15,7 @@ func TestStatus(t *testing.T) {
 	res := drctl(t, r, "status")
 	res.ok(t).says(t,
 		"Dream Router 7 (UDMA67A), UniFi OS 5.1.33, Network 10.6.106, up 6d 17h\n",
-		"internet:   ok, 203.0.113.7, Example ISP (AS64500)\n",
+		"internet:   ok, 203.0.113.7, Example ISP (AS64500), via Internet 1\n",
 		"            eth3 2.5 Gbps, PPPoE, latency 15 ms, 99.5% available, 2 drops, up 2d 6h\n",
 		"system:     CPU 13.9%, memory 58.2% of 3.0 GB, CPU temperature 60.5°C, load 2.75\n",
 		"clients:    42 connected (20 wired, 22 Wi-Fi, 1 guest)\n",
@@ -55,4 +55,19 @@ func TestStatus(t *testing.T) {
 
 	drctl(t, r, "status", "--format", "csv").fails(t, 2, `unknown format "csv"`)
 	drctl(t, r, "status", "extra").fails(t, 2, "wrong number of arguments")
+}
+
+// With Internet 1 down and traffic on Internet 2, the internet line is
+// Internet 2's, and Internet 1 is listed as down.
+func TestStatusSecondWANInUse(t *testing.T) {
+	r := fakerouter.New()
+	defer r.Close()
+	r.AddWAN2()
+	r.SetPortLink("eth4", true)
+	r.SetPortLink("eth3", false)
+	res := drctl(t, r, "status").ok(t).says(t, "via Internet 2", "internet 1: down (eth3)", "            eth4 ")
+	if strings.Contains(res.stdout, "internet 2:") || strings.Contains(res.stdout, "WAN link down") {
+		t.Fatalf("stdout %q", res.stdout)
+	}
+	drctl(t, r, "status", "--format", "json").ok(t).says(t, `"network_group": "WAN2"`)
 }
