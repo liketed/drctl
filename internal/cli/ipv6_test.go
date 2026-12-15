@@ -3,6 +3,8 @@ package cli
 import (
 	"strings"
 	"testing"
+
+	"github.com/liketed/dreamrouter-go/unifi"
 )
 
 // IPv6 as set up on the real router: Internet 2 up, getting IPv6 by
@@ -58,4 +60,21 @@ func TestIPv6(t *testing.T) {
 		says(t, "IPv6 from off to DHCPv6, prefix delegation (size /60), DNS 2606:4700:4700::1111")
 	drctl(t, r, "network", "ipv6", "--prefix-id", "10").fails(t, 1, "prefix ID 10 doesn't fit Internet 2's /60 (0 to f)")
 	drctl(t, r, "wan", "set", "Internet 2", "--ipv6-dns", "1.1.1.1").fails(t, 1, `"1.1.1.1" is not an IPv6 address`)
+}
+
+func TestPickNetworkSkipsVPN(t *testing.T) {
+	lans := []unifi.Network{
+		{ID: "1", Name: "Default", Purpose: "corporate", Subnet: "192.168.1.1/24"},
+		{ID: "2", Name: "WireGuard VPN", Purpose: unifi.PurposeRemoteUserVPN, Subnet: "192.168.4.1/24"},
+	}
+	if n, err := pickNetwork(lans, ""); err != nil || n.Name != "Default" {
+		t.Fatalf("pickNetwork = %q, %v; want Default", n.Name, err)
+	}
+	if n, err := pickNetwork(lans, "wireguard vpn"); err != nil || n.ID != "2" {
+		t.Fatalf("by name = %q, %v", n.Name, err)
+	}
+	lans = append(lans, unifi.Network{ID: "3", Name: "IoT", Purpose: "corporate", Subnet: "192.168.2.1/24"})
+	if _, err := pickNetwork(lans, ""); err == nil {
+		t.Fatal("two local networks: want an error")
+	}
 }

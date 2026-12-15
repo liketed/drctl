@@ -30,11 +30,18 @@ func lanNetworks(ctx context.Context, api *unifi.Client) ([]unifi.Network, error
 }
 
 // pickNetwork finds a network by name (case-insensitive) or ID; with no name,
-// the only network, if there is exactly one.
+// the only network, if there is exactly one, not counting VPN servers'
+// networks (so "Default" is still the default once a VPN server is set up).
 func pickNetwork(lans []unifi.Network, name string) (unifi.Network, error) {
 	if name == "" {
-		if len(lans) == 1 {
-			return lans[0], nil
+		var local []unifi.Network
+		for _, n := range lans {
+			if n.Purpose != unifi.PurposeRemoteUserVPN {
+				local = append(local, n)
+			}
+		}
+		if len(local) == 1 {
+			return local[0], nil
 		}
 		return unifi.Network{}, fmt.Errorf("the router has several networks; name one (networks: %s)", check.NetworkNames(lans))
 	}
