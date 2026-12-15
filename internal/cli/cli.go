@@ -125,11 +125,13 @@ Usage:
   drctl network dhcp   [NETWORK] [--dns IP,IP | --dns auto] [--lease 12h | --lease default] [--ntp IP | --ntp off] [--domain NAME]
   drctl network create NAME --vlan N --subnet ROUTER-IP/PREFIX [--dhcp-range START-STOP] [--dns IP,IP]
   drctl network delete NAME
+  drctl network ipv6   [NETWORK] [--from wan2] [--prefix-id auto|HEX] [--slaac | --dhcpv6] | --static SUBNET | --off
 
   drctl wan list      [--format table|csv|json]
   drctl wan show      NAME
   drctl wan set       NAME [--pppoe --username U [--password-file F | --password-stdin] | --dhcp | --static --ip ADDR/PREFIX --gateway IP]
                            [--vlan N | --no-vlan] [--dns IP[,IP] | --dns auto] [--yes]
+                           [--ipv6 dhcpv6|slaac|static|off] [--pd-size auto|48-64 | --no-delegation] [--ipv6-dns IP[,IP] | --ipv6-dns auto]
   drctl wan port      NAME PORT [--force] [--yes]
   drctl wan primary   NAME [--yes]
   drctl port list     [--format table|csv|json]
@@ -257,7 +259,7 @@ func run(ctx context.Context, args []string, env *Env) error {
 		"dhcp": {"list": dhcpList, "add": dhcpAdd, "delete": dhcpDelete, "import": dhcpImport},
 		"host": {"list": hostList, "add": hostAdd, "delete": hostDelete},
 		"network": {"list": networkList, "show": networkShow, "boot": networkBoot, "dhcp": networkDHCP,
-			"create": networkCreate, "delete": networkDelete},
+			"create": networkCreate, "delete": networkDelete, "ipv6": networkIPv6},
 		"wan":   {"list": wanList, "show": wanShow, "set": wanSet, "port": wanPort, "primary": wanPrimary},
 		"port":  {"list": portList},
 		"route": {"list": routeList, "add": routeAdd, "delete": routeDelete, "enable": routeEnable, "disable": routeDisable},

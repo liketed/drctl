@@ -187,6 +187,18 @@ func wanShow(ctx context.Context, c *command) error {
 		dns = strings.Join(nonEmptyStrings(w.DNS1, w.DNS2), ", ")
 	}
 	lines = append(lines, [2]string{"vlan", vlan}, [2]string{"dns", dns})
+	v6 := w.WANIPv6.String()
+	if w.IPv6On() {
+		if len(l.IPv6) > 0 {
+			v6 += "; address " + strings.Join(l.IPv6, ", ")
+		} else if l.Up {
+			v6 += "; no IPv6 address yet"
+		}
+		if d := w.IPv6DNS(); len(d) > 0 {
+			v6 += "; DNS " + strings.Join(d, ", ")
+		}
+	}
+	lines = append(lines, [2]string{"ipv6", v6})
 	for _, l := range lines {
 		fmt.Fprintf(c.env.Stdout, "%-12s %s\n", l[0]+":", l[1])
 	}
@@ -242,7 +254,8 @@ func waitUp(ctx context.Context, api *unifi.Client, group string, timeout time.D
 }
 
 func wanSet(ctx context.Context, c *command) error {
-	usage := "NAME [--pppoe --username U [--password-file F | --password-stdin] | --dhcp | --static --ip ADDR/PREFIX --gateway IP] [--vlan N | --no-vlan] [--dns IP[,IP] | --dns auto] [--yes]"
+	usage := "NAME [--pppoe --username U [--password-file F | --password-stdin] | --dhcp | --static --ip ADDR/PREFIX --gateway IP] [--vlan N | --no-vlan] [--dns IP[,IP] | --dns auto]\n" +
+		"           [--ipv6 dhcpv6|slaac|static|off] [--pd-size auto|48-64 | --no-delegation] [--ipv6-ip ADDR/PREFIX --ipv6-gateway IP] [--ipv6-dns IP[,IP] | --ipv6-dns auto] [--yes]"
 	fs := c.flags(usage)
 	pppoe := fs.Bool("pppoe", false, "connect with PPPoE")
 	dhcp := fs.Bool("dhcp", false, "get the address by DHCP")
@@ -256,9 +269,18 @@ func wanSet(ctx context.Context, c *command) error {
 	ipArg := fs.String("ip", "", "static address with prefix, e.g. 203.0.113.10/24")
 	gateway := fs.String("gateway", "", "static gateway")
 	yes := fs.Bool("yes", false, "don't ask before changing the connection in use")
+	ipv6 := fs.String("ipv6", "", "how the connection gets IPv6: dhcpv6 (the usual, also for PPPoE), slaac, static or off")
+	pdSize := fs.String("pd-size", "", `with dhcpv6: delegate the provider's prefix to your networks, asking for this size (48-64), or "auto" for what it gives (the default)`)
+	noDeleg := fs.Bool("no-delegation", false, "with dhcpv6: IPv6 for the router only, no prefix for your networks")
+	ipv6IP := fs.String("ipv6-ip", "", "static IPv6 address with prefix length, e.g. 2001:db8::2/64")
+	ipv6GW := fs.String("ipv6-gateway", "", "static IPv6 gateway")
+	ipv6DNS := fs.String("ipv6-dns", "", `IPv6 DNS servers for the router itself (up to 2), or "auto" for the provider's`)
 	args, err := c.parse(1, 1)
 	if err != nil {
 		return err
+	}
+	if *pdSize != "" && *noDeleg {
+		return usagef("use only one of --pd-size and --no-delegation")
 	}
 	if countTrue(*pppoe, *dhcp, *static) > 1 {
 		return usagef("use only one of --pppoe, --dhcp and --static")
@@ -322,8 +344,23 @@ func wanSet(ctx context.Context, c *command) error {
 			return fmt.Errorf("at most 2 DNS servers, not %d", len(list))
 		}
 	}
+	if err := applyWANIPv6(&w.WANIPv6, old.WANIPv6, *ipv6, *pdSize, *noDeleg, *ipv6IP, *ipv6GW, *ipv6DNS); err != nil {
+		return err
+	}
 	if err := check.WAN(&w); err != nil {
 		return err
+	}
+	if err := check.WANIPv6(&w.WANIPv6); err != nil {
+		return err
+	}
+	if old.Delegation == unifi.DelegationPD && (w.Mode != unifi.IPv6DHCPv6 || w.Delegation != unifi.DelegationPD) {
+		networks, err := api.ListNetworks(ctx)
+		if err != nil {
+			return err
+		}
+		if users := check.IPv6Users(old, networks); len(users) > 0 {
+			return fmt.Errorf("%s takes its IPv6 from %s's prefix; turn that off first: drctl network ipv6 %s --off", strings.Join(users, ", "), w.Name, quoteArg(users[0]))
+		}
 	}
 	fields, changes := wanChanges(old, w)
 	if len(fields) == 0 {
@@ -416,7 +453,89 @@ func wanChanges(from, to unifi.WAN) (map[string]any, []string) {
 		}
 		add(fmt.Sprintf("DNS from %s to %s", desc(from), desc(to)), "wan_dns_preference", orDefault(to.DNSPreference, "auto"), "wan_dns1", to.DNS1, "wan_dns2", to.DNS2)
 	}
+	if from.WANIPv6.String() != to.WANIPv6.String() || strings.Join(from.IPv6DNS(), ",") != strings.Join(to.IPv6DNS(), ",") {
+		desc := func(v unifi.WANIPv6) string {
+			s := v.String()
+			if dns := v.IPv6DNS(); len(dns) > 0 && v.IPv6On() {
+				s += ", DNS " + strings.Join(dns, ", ")
+			}
+			return s
+		}
+		kv := []any{}
+		for k, v := range to.WANIPv6.Fields() {
+			kv = append(kv, k, v)
+		}
+		add(fmt.Sprintf("IPv6 from %s to %s", desc(from.WANIPv6), desc(to.WANIPv6)), kv...)
+	}
 	return f, ch
+}
+
+// applyWANIPv6 applies wan set's IPv6 options to v (the connection's
+// current IPv6 settings to start with).
+func applyWANIPv6(v *unifi.WANIPv6, old unifi.WANIPv6, mode, pdSize string, noDeleg bool, ip, gw, dns string) error {
+	switch mode {
+	case "":
+		if (pdSize != "" || noDeleg) && v.Mode != unifi.IPv6DHCPv6 {
+			return usagef("--pd-size and --no-delegation go with --ipv6 dhcpv6")
+		}
+	case "off", unifi.IPv6Off:
+		*v = unifi.WANIPv6{Mode: unifi.IPv6Off, Delegation: unifi.DelegationNone, PDSizeAuto: true, IPv6DNSPreference: "auto"}
+		if pdSize != "" || noDeleg || ip != "" || gw != "" || dns != "" {
+			return usagef("--ipv6 off takes no other IPv6 options")
+		}
+		return nil
+	case unifi.IPv6DHCPv6, unifi.IPv6SLAAC, unifi.IPv6Static:
+		if old.Mode != mode {
+			// A new mode starts from its defaults: DHCPv6 delegates its
+			// prefix (of whatever size the provider gives).
+			*v = unifi.WANIPv6{Mode: mode, Delegation: unifi.DelegationNone, PDSizeAuto: true, IPv6DNSPreference: orDefault(old.IPv6DNSPreference, "auto"),
+				IPv6DNS1: old.IPv6DNS1, IPv6DNS2: old.IPv6DNS2}
+			if mode == unifi.IPv6DHCPv6 {
+				v.Delegation = unifi.DelegationPD
+			}
+		}
+	default:
+		return usagef("--ipv6 %q must be dhcpv6, slaac, static or off", mode)
+	}
+	switch {
+	case noDeleg:
+		v.Delegation = unifi.DelegationNone
+	case pdSize == "auto":
+		v.Delegation, v.PDSizeAuto, v.PDSize = unifi.DelegationPD, true, 0
+	case pdSize != "":
+		n, err := strconv.Atoi(strings.TrimPrefix(pdSize, "/"))
+		if err != nil {
+			return usagef("--pd-size %q must be auto or a number from 48 to 64", pdSize)
+		}
+		v.Delegation, v.PDSizeAuto = unifi.DelegationPD, false
+		v.PDSize = unifi.Number(n)
+	}
+	if v.Mode == unifi.IPv6Static {
+		if ip != "" {
+			p, err := netip.ParsePrefix(ip)
+			if err != nil || !p.Addr().Is6() {
+				return usagef("--ipv6-ip %q must be an IPv6 address with a prefix length, e.g. 2001:db8::2/64", ip)
+			}
+			v.IPv6Address, v.IPv6PrefixLen = p.Addr().String(), unifi.Number(p.Bits())
+		}
+		if gw != "" {
+			v.IPv6Gateway = gw
+		}
+	} else if ip != "" || gw != "" {
+		return usagef("--ipv6-ip and --ipv6-gateway go with --ipv6 static")
+	}
+	switch dns {
+	case "":
+	case "auto":
+		v.IPv6DNSPreference, v.IPv6DNS1, v.IPv6DNS2 = "auto", "", ""
+	default:
+		list := splitList(dns)
+		if len(list) > 2 {
+			return fmt.Errorf("at most 2 IPv6 DNS servers, not %d", len(list))
+		}
+		v.IPv6DNSPreference, v.IPv6DNS1, v.IPv6DNS2 = "manual", at(list, 0), at(list, 1)
+	}
+	return nil
 }
 
 // findPort finds a port by name ("Port 3", "SFP+ 1"), number ("3") or

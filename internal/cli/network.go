@@ -128,12 +128,28 @@ func networkShow(ctx context.Context, c *command) error {
 	if err != nil {
 		return err
 	}
+	wans, err := api.ListWANs(ctx)
+	if err != nil {
+		return err
+	}
+	var liveV6 []unifi.LANIPv6
+	if n.IPv6On() {
+		if _, liveV6, err = api.IPv6Status(ctx); err != nil {
+			return err
+		}
+	}
 	if *format != "table" {
 		header := []string{"name", "subnet", "dhcp", "dhcp_start", "dhcp_stop", "domain",
-			"boot_enabled", "boot_server", "boot_file", "tftp_server", "dns_servers", "lease_seconds", "ntp_servers"}
+			"boot_enabled", "boot_server", "boot_file", "tftp_server", "dns_servers", "lease_seconds", "ntp_servers",
+			"ipv6_type", "ipv6_from", "ipv6_prefix_id", "ipv6_subnets"}
+		pid := string(n.PDPrefixID)
+		if n.PDPrefixIDAuto {
+			pid = "auto"
+		}
 		row := []string{n.Name, subnet(n), onOff(n.DHCPEnabled), n.DHCPStart, n.DHCPStop, n.DomainName,
 			onOff(n.BootEnabled), n.BootServer, n.BootFilename, n.TFTPServer,
-			strings.Join(n.DNSServers(), " "), fmt.Sprint(int(n.Lease().Seconds())), strings.Join(n.NTPServers(), " ")}
+			strings.Join(n.DNSServers(), " "), fmt.Sprint(int(n.Lease().Seconds())), strings.Join(n.NTPServers(), " "),
+			orDefault(n.IPv6Type, "none"), n.PDInterface, pid, strings.ReplaceAll(liveIPv6Text(n, liveV6), ", ", " ")}
 		return output(c.env.Stdout, *format, header, [][]string{row})
 	}
 	dhcp := "off"
@@ -153,6 +169,13 @@ func networkShow(ctx context.Context, c *command) error {
 	fmt.Fprintf(w, "  %-16s %s\n", "DNS servers", dnsText(n))
 	fmt.Fprintf(w, "  %-16s %s\n", "Lease time", leaseText(n))
 	fmt.Fprintf(w, "  %-16s %s\n", "NTP servers", ntpText(n))
+	v6 := ipv6Text(n.NetworkIPv6, wans)
+	if live := liveIPv6Text(n, liveV6); live != "" {
+		v6 += "; now " + live
+	} else if n.IPv6On() {
+		v6 += "; no IPv6 subnet yet"
+	}
+	fmt.Fprintf(w, "  %-16s %s\n", "IPv6", v6)
 	return nil
 }
 

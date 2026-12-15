@@ -28,10 +28,26 @@ func statusCmd(ctx context.Context, c *command) error {
 	if err != nil {
 		return err
 	}
+	// The LANs' IPv6 subnets, only fetched when a connection has IPv6.
+	var lanV6 []unifi.LANIPv6
+	for _, l := range s.WANs {
+		if len(l.IPv6) > 0 {
+			if _, lanV6, err = api.IPv6Status(ctx); err != nil {
+				return err
+			}
+			break
+		}
+	}
 	if *format == "json" {
 		enc := json.NewEncoder(c.env.Stdout)
 		enc.SetIndent("", "  ")
-		return enc.Encode(statusJSON(s))
+		j := statusJSON(s)
+		lans := []map[string]any{}
+		for _, l := range lanV6 {
+			lans = append(lans, map[string]any{"network": l.Name, "subnets": l.Subnets, "prefix_id": string(l.PrefixID), "from": l.From})
+		}
+		j["lan_ipv6"] = lans
+		return enc.Encode(j)
 	}
 
 	var lines [][2]string
@@ -97,6 +113,20 @@ func statusCmd(ctx context.Context, c *command) error {
 			state = "up, " + l.IP
 		}
 		add(strings.ToLower(connectionName(l.NetworkGroup)), fmt.Sprintf("%s (%s)", state, l.Interface))
+	}
+
+	// IPv6: each connection's address, and the LANs' subnets.
+	var v6 []string
+	for _, l := range s.WANs {
+		if len(l.IPv6) > 0 {
+			v6 = append(v6, fmt.Sprintf("%s via %s", strings.Join(l.IPv6, ", "), connectionName(l.NetworkGroup)))
+		}
+	}
+	for _, l := range lanV6 {
+		v6 = append(v6, fmt.Sprintf("%s on %s", strings.Join(l.Subnets, ", "), l.Name))
+	}
+	if len(v6) > 0 {
+		add("ipv6", strings.Join(v6, "; "))
 	}
 
 	sy := s.System
@@ -265,7 +295,11 @@ func statusJSON(s unifi.Status) map[string]any {
 func wansJSON(links []unifi.WANLink) []map[string]any {
 	out := []map[string]any{}
 	for _, l := range links {
-		out = append(out, map[string]any{"network_group": l.NetworkGroup, "interface": l.Interface, "up": l.Up, "ip": l.IP})
+		v6 := l.IPv6
+		if v6 == nil {
+			v6 = []string{}
+		}
+		out = append(out, map[string]any{"network_group": l.NetworkGroup, "interface": l.Interface, "up": l.Up, "ip": l.IP, "ipv6": v6})
 	}
 	return out
 }

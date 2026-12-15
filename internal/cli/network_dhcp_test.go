@@ -28,7 +28,7 @@ func TestNetworkDHCP(t *testing.T) {
 		t.Fatalf("stored: %v", n)
 	}
 	drctl(t, r, "network", "show").ok(t).says(t, "DNS servers      192.168.1.1, 1.1.1.1", "Lease time       12h\n", "NTP servers      192.168.1.1", "Domain           home.internal")
-	drctl(t, r, "network", "show", "--format", "csv").ok(t).says(t, ",192.168.1.1 1.1.1.1,43200,192.168.1.1\n")
+	drctl(t, r, "network", "show", "--format", "csv").ok(t).says(t, ",192.168.1.1 1.1.1.1,43200,192.168.1.1,none,,,\n")
 
 	// Nothing written when nothing changes.
 	before := r.Network("Default")
