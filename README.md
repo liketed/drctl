@@ -29,6 +29,8 @@ from CSV files:
 - **Networks and Wi-Fi networks**: e.g. a Wi-Fi network for children with its own DNS.
 - **Internet connections**: PPPoE login, VLAN, DHCP or static, DNS, and which port each
   connection uses, with automatic rollback if a connection doesn't come back.
+- **IPv6**: from your provider over PPPoE or DHCP, with the delegated prefix shared out as
+  a /64 per network.
 - **Static routes**: e.g. to a network behind another router on your LAN.
 - **Dynamic DNS**: keep a name such as `home.duckdns.org` pointed at your internet address.
 - **VPN servers**: WireGuard (with the WireGuard app on every platform, including
@@ -182,6 +184,7 @@ drctl network boot   [NETWORK] --off [--no-tftp]
 drctl network dhcp   [NETWORK] [--dns IP,IP | --dns auto] [--lease 12h | --lease default] [--ntp IP | --ntp off] [--domain NAME]
 drctl network create NAME --vlan N --subnet ROUTER-IP/PREFIX [--dhcp-range START-STOP] [--dns IP,IP]
 drctl network delete NAME
+drctl network ipv6   [NETWORK] [--from wan2] [--prefix-id auto|HEX] [--slaac | --dhcpv6] | --static SUBNET | --off
 
 drctl wan list      [--format table|csv|json]
 drctl wan show      NAME
@@ -189,6 +192,7 @@ drctl wan set       NAME [--pppoe --username U [--password-file F | --password-s
                          [--vlan N | --no-vlan] [--dns IP[,IP] | --dns auto] [--yes]
 drctl wan port      NAME PORT [--force] [--yes]
 drctl wan primary   NAME [--yes]
+drctl wan set       NAME --ipv6 dhcpv6|slaac|static|off [--pd-size auto|48-64 | --no-delegation] [--ipv6-dns IP[,IP] | --ipv6-dns auto]
 drctl port list     [--format table|csv|json]
 
 drctl route list    [--format table|csv|json]
@@ -669,6 +673,79 @@ and your public IP changes. drctl refuses a connection that is down, and checks 
 traffic really moves (the router's active uplink, and the internet being reachable); if it
 doesn't within 2 minutes, it switches back. The router allows no two connections the same
 priority, so drctl does the swap in three steps.
+
+## IPv6
+
+Many providers give IPv6 alongside IPv4, often only once you ask for it: the router's IPv6
+is off out of the box. It takes two steps: the internet connection gets IPv6 (and a
+**delegated prefix** to share out), then each network takes a /64 of that prefix and
+advertises it to devices, which make their own addresses.
+
+### 1. The internet connection
+
+```bash
+drctl wan set "Internet 2" --ipv6 dhcpv6
+# changed IPv6 from off to DHCPv6, prefix delegation (size auto) on Internet 2
+# Internet 2 is back up after 12s: 203.0.113.7
+
+drctl wan show "Internet 2"
+# ...
+# ipv6:        DHCPv6, prefix delegation (size auto); address 2001:db8:2200::
+```
+
+- `--ipv6 dhcpv6` is the usual choice, also for PPPoE (fibre lines in Ireland and the UK,
+  for example). With it the connection asks for a prefix to delegate to your networks, of
+  whatever size the provider gives; `--pd-size 56` asks for a size (48 to 64),
+  `--no-delegation` gives IPv6 to the router only.
+- `--ipv6 slaac` and `--ipv6 static --ipv6-ip 2001:db8::2/64 --ipv6-gateway 2001:db8::1`
+  are for providers that need them; `--ipv6-dns` sets IPv6 DNS servers for the router
+  itself; `--ipv6 off` turns IPv6 off.
+- The connection reconnects, so the internet is gone for a few seconds. On the connection
+  in use drctl asks first (`--yes` skips the question), and puts the previous settings
+  back if it doesn't come back.
+- If the address line stays at "no IPv6 address yet", the provider gives no IPv6 on this
+  line (or needs it requested differently; ask them).
+
+**How many networks?** A /56 holds 256 /64 networks (prefix IDs `0` to `ff`), a /60 16
+(`0` to `f`), a /64 just one. Each /64 holds more addresses than devices will ever need.
+
+### 2. The networks
+
+```bash
+drctl network ipv6
+# changed IPv6 on network Default from off to a /64 of Internet 2's prefix (prefix ID auto), SLAAC
+# devices pick up IPv6 from the router's next advertisement (within minutes; at once when they reconnect)
+# network Default has 2001:db8:2200::1/64
+
+drctl network ipv6 IoT --prefix-id 10     # a VLAN on its own /64: 2001:db8:2200:10::1/64
+drctl network show
+# ...
+#   IPv6             a /64 of Internet 2's prefix (prefix ID auto), SLAAC; now 2001:db8:2200::1/64
+
+drctl status
+# ...
+# ipv6:       2001:db8:2200:: via Internet 2; 2001:db8:2200::1/64 on Default
+```
+
+- With no `--from`, the network uses the only connection that delegates a prefix;
+  `--from wan2` (or `--from "Internet 2"`) picks one.
+- `--prefix-id` picks which /64 (in hex); left out, the router picks. Fix it when a
+  network's addresses should keep their place, e.g. for firewall rules.
+- Devices make their own addresses (`--slaac`, the default, which all devices support);
+  `--dhcpv6` hands them out from the router instead (Android doesn't support it).
+- `--static 2001:db8:0:1::1/64` uses a fixed /64 instead; `--off` turns the network's
+  IPv6 off. A connection's IPv6 can't be turned off while a network uses its prefix: drctl
+  says which network to change first.
+
+**Things to know:**
+
+- **The firewall.** New connections from the internet to your devices over IPv6 are
+  blocked (only replies to connections your devices start get in), as IPv4 behind NAT.
+- **The prefix may change.** Providers often give a new prefix after a reconnect; devices
+  follow on their own, but don't write IPv6 addresses into anything that should last.
+  The router's API doesn't report the delegated prefix itself, only the addresses on it.
+- **Bigger packets on PPPoE.** The router clamps TCP's segment size for IPv6 too, so
+  pages and downloads don't stall over PPPoE.
 
 ## Static routes
 
