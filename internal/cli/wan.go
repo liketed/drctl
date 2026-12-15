@@ -199,7 +199,15 @@ func wanShow(ctx context.Context, c *command) error {
 		}
 	}
 	lines = append(lines, [2]string{"ipv6", v6})
+	if w.IPv6On() && w.Delegation == unifi.DelegationPD {
+		// The router reports what it asks for, not what the provider gives.
+		lines = append(lines, [2]string{"", "(the prefix size is what the router asks for; the provider may delegate a different size, which the router doesn't report)"})
+	}
 	for _, l := range lines {
+		if l[0] == "" {
+			fmt.Fprintf(c.env.Stdout, "%-12s %s\n", "", l[1])
+			continue
+		}
 		fmt.Fprintf(c.env.Stdout, "%-12s %s\n", l[0]+":", l[1])
 	}
 	return nil

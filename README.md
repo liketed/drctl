@@ -691,6 +691,7 @@ drctl wan set "Internet 2" --ipv6 dhcpv6
 drctl wan show "Internet 2"
 # ...
 # ipv6:        DHCPv6, prefix delegation (size auto); address 2001:db8:2200::
+#              (the prefix size is what the router asks for; the provider may delegate a different size, which the router doesn't report)
 ```
 
 - `--ipv6 dhcpv6` is the usual choice, also for PPPoE (fibre lines in Ireland and the UK,
@@ -703,6 +704,10 @@ drctl wan show "Internet 2"
 - The connection reconnects, so the internet is gone for a few seconds. On the connection
   in use drctl asks first (`--yes` skips the question), and puts the previous settings
   back if it doesn't come back.
+- The prefix size `wan show` gives ("size auto", "size /56") is what the router *asks*
+  for, not what the provider delegated: the router doesn't report the prefix it got, so
+  the provider may give a different size. To know for sure, ask the provider or look on the
+  router (`journalctl | grep odhcp6c` over SSH shows e.g. `2001:db8:1234:5600::/56`).
 - If the address line stays at "no IPv6 address yet", the provider gives no IPv6 on this
   line (or needs it requested differently; ask them).
 
